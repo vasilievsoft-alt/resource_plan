@@ -1,0 +1,39 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: rp_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: rp_user
+      POSTGRES_PASSWORD: rp_password
+      POSTGRES_DB: rp_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U rp_user -d rp_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: ./rp-backend
+      dockerfile: Dockerfile
+    container_name: rp_backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql://rp_user:rp_password@postgres:5432/rp_db?schema=public
+      JWT_SECRET: production-secret-change-me-in-real-deployment
+      PORT: 3001
+    ports:
+      - "3001:3001"
+
+volumes:
+  postgres_data:

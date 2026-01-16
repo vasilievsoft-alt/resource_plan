@@ -1,0 +1,344 @@
+import React, { createContext, useState, useContext, useEffect } from 'react';
+import { PROJECTS, EMPLOYEES, DEPARTMENTS, TASKS, ROLES, GRADES } from '../mockData';
+import { projectsApi, employeesApi, departmentsApi, tasksApi, analyticsApi, rolesApi, erpRolesApi, stagesApi } from '../api/client';
+
+const DataContext = createContext();
+const USE_API = import.meta.env.VITE_USE_API === 'true';
+
+export const useData = () => useContext(DataContext);
+
+export const DataProvider = ({ children }) => {
+    const [projects, setProjects] = useState(PROJECTS);
+    const [employees, setEmployees] = useState(EMPLOYEES);
+    const [departments, setDepartments] = useState(DEPARTMENTS);
+    const [tasks, setTasks] = useState(TASKS);
+    const [roles, setRoles] = useState([]);           // Технологические роли из БД
+    const [erpRoles, setErpRoles] = useState([]);     // ERP роли из БД
+    const [grades, setGrades] = useState([]);
+    const [isLoading, setIsLoading] = useState(USE_API);
+    const [error, setError] = useState(null);
+
+    // Load data from API on mount
+    useEffect(() => {
+        if (!USE_API) return;
+
+        const loadData = async () => {
+            try {
+                setIsLoading(true);
+                const [projectsData, employeesData, departmentsData, dictionaries, rolesData, erpRolesData, allTasks] = await Promise.all([
+                    projectsApi.getAll(),
+                    employeesApi.getAll(),
+                    departmentsApi.getAll(),
+                    analyticsApi.getDictionaries(),
+                    rolesApi.getAll(),
+                    erpRolesApi.getAll(),
+                    tasksApi.getAll(),
+                ]);
+
+                setProjects(projectsData);
+                setEmployees(employeesData);
+                setDepartments(departmentsData);
+                setRoles(rolesData || []);
+                setErpRoles(erpRolesData || []);
+                setGrades(dictionaries.grades || []);
+                setTasks(allTasks || []);
+                setError(null);
+            } catch (err) {
+                console.error('Failed to load data from API:', err);
+                setError('Ошибка загрузки данных. Используются моковые данные.');
+                // Keep mock data as fallback
+            } finally {
+                setIsLoading(false);
+            }
+        };
+
+        loadData();
+    }, []);
+
+    // Load employees data (for refresh after allocations change)
+    const loadEmployees = async () => {
+        if (!USE_API) return;
+        try {
+            const employeesData = await employeesApi.getAll();
+            setEmployees(employeesData);
+        } catch (err) {
+            console.error('Failed to reload employees:', err);
+        }
+    };
+
+    // Load tasks for a specific project
+    const loadProjectTasks = async (projectId) => {
+        if (!USE_API) return;
+        try {
+            const wbs = await projectsApi.getWBS(projectId);
+            // Merge with existing tasks
+            setTasks(prev => {
+                const otherTasks = prev.filter(t => t.projectId !== projectId);
+                return [...otherTasks, ...wbs];
+            });
+        } catch (err) {
+            console.error('Failed to load WBS:', err);
+        }
+    };
+
+    // === PROJECTS ===
+    const addProject = async (project) => {
+        if (USE_API) {
+            try {
+                const newProject = await projectsApi.create(project);
+                setProjects([...projects, newProject]);
+                return newProject;
+            } catch (err) {
+                console.error('Failed to create project:', err);
+                throw err;
+            }
+        } else {
+            const newProject = { ...project, id: `p${Date.now()}` };
+            setProjects([...projects, newProject]);
+            return newProject;
+        }
+    };
+
+    const updateProject = async (updatedProject) => {
+        if (USE_API) {
+            try {
+                const result = await projectsApi.update(updatedProject.id, updatedProject);
+                setProjects(projects.map(p => p.id === result.id ? result : p));
+                return result;
+            } catch (err) {
+                console.error('Failed to update project:', err);
+                throw err;
+            }
+        } else {
+            setProjects(projects.map(p => p.id === updatedProject.id ? updatedProject : p));
+        }
+    };
+
+    const deleteProject = async (projectId) => {
+        if (USE_API) {
+            try {
+                await projectsApi.delete(projectId);
+                setProjects(projects.filter(p => p.id !== projectId));
+            } catch (err) {
+                console.error('Failed to delete project:', err);
+                throw err;
+            }
+        } else {
+            setProjects(projects.filter(p => p.id !== projectId));
+        }
+    };
+
+    // === EMPLOYEES ===
+    const addEmployee = async (employee) => {
+        if (USE_API) {
+            try {
+                const newEmployee = await employeesApi.create(employee);
+                setEmployees([...employees, newEmployee]);
+                return newEmployee;
+            } catch (err) {
+                console.error('Failed to create employee:', err);
+                throw err;
+            }
+        } else {
+            const newEmployee = { ...employee, id: `e${Date.now()}` };
+            setEmployees([...employees, newEmployee]);
+            return newEmployee;
+        }
+    };
+
+    const updateEmployee = async (updatedEmployee) => {
+        if (USE_API) {
+            try {
+                const result = await employeesApi.update(updatedEmployee.id, updatedEmployee);
+                setEmployees(employees.map(e => e.id === result.id ? result : e));
+                return result;
+            } catch (err) {
+                console.error('Failed to update employee:', err);
+                throw err;
+            }
+        } else {
+            setEmployees(employees.map(e => e.id === updatedEmployee.id ? updatedEmployee : e));
+        }
+    };
+
+    const deleteEmployee = async (employeeId) => {
+        if (USE_API) {
+            try {
+                await employeesApi.delete(employeeId);
+                setEmployees(employees.filter(e => e.id !== employeeId));
+            } catch (err) {
+                console.error('Failed to delete employee:', err);
+                throw err;
+            }
+        } else {
+            setEmployees(employees.filter(e => e.id !== employeeId));
+        }
+    };
+
+    // === TASKS ===
+    const addTask = async (task) => {
+        if (USE_API) {
+            try {
+                const newTask = await tasksApi.create(task);
+                // Reload tasks for this project to get fresh data from server
+                await loadProjectTasks(task.projectId);
+                return newTask;
+            } catch (err) {
+                console.error('Failed to create task:', err);
+                throw err;
+            }
+        } else {
+            const newTask = { ...task, id: `t${Date.now()}` };
+            setTasks([...tasks, newTask]);
+            return newTask;
+        }
+    };
+
+    const updateTask = async (updatedTask) => {
+        if (USE_API) {
+            try {
+                const result = await tasksApi.update(updatedTask.id, updatedTask);
+                // Reload tasks for this project to get fresh data from server
+                await loadProjectTasks(result.projectId);
+                return result;
+            } catch (err) {
+                console.error('Failed to update task:', err);
+                throw err;
+            }
+        } else {
+            setTasks(tasks.map(t => t.id === updatedTask.id ? updatedTask : t));
+        }
+    };
+
+    const deleteTask = async (taskId, projectId) => {
+        if (USE_API) {
+            try {
+                await tasksApi.delete(taskId);
+                setTasks(tasks.filter(t => t.id !== taskId));
+            } catch (err) {
+                console.error('Failed to delete task:', err);
+                throw err;
+            }
+        } else {
+            setTasks(tasks.filter(t => t.id !== taskId));
+        }
+    };
+
+    // === DEPARTMENTS ===
+    const addDepartment = async (dept) => {
+        if (USE_API) {
+            try {
+                const newDept = await departmentsApi.create(dept);
+                setDepartments([...departments, newDept]);
+                return newDept;
+            } catch (err) {
+                console.error('Failed to create department:', err);
+                throw err;
+            }
+        } else {
+            const newDept = { ...dept, id: `d${Date.now()}` };
+            setDepartments([...departments, newDept]);
+            return newDept;
+        }
+    };
+
+    const updateDepartment = async (updatedDept) => {
+        if (USE_API) {
+            try {
+                const result = await departmentsApi.update(updatedDept.id, updatedDept);
+                setDepartments(departments.map(d => d.id === result.id ? result : d));
+                return result;
+            } catch (err) {
+                console.error('Failed to update department:', err);
+                throw err;
+            }
+        } else {
+            setDepartments(departments.map(d => d.id === updatedDept.id ? updatedDept : d));
+        }
+    };
+
+    const deleteDepartment = async (deptId) => {
+        if (USE_API) {
+            try {
+                await departmentsApi.delete(deptId);
+                setDepartments(departments.filter(d => d.id !== deptId));
+            } catch (err) {
+                console.error('Failed to delete department:', err);
+                throw err;
+            }
+        } else {
+            setDepartments(departments.filter(d => d.id !== deptId));
+        }
+    };
+
+    // === STAGES ===
+    const addStage = async (stage) => {
+        if (USE_API) {
+            try {
+                return await stagesApi.create(stage);
+            } catch (err) {
+                console.error('Failed to create stage:', err);
+                throw err;
+            }
+        }
+    };
+
+    const updateStage = async (stageId, data) => {
+        if (USE_API) {
+            try {
+                return await stagesApi.update(stageId, data);
+            } catch (err) {
+                console.error('Failed to update stage:', err);
+                throw err;
+            }
+        }
+    };
+
+    const deleteStage = async (stageId) => {
+        if (USE_API) {
+            try {
+                await stagesApi.delete(stageId);
+            } catch (err) {
+                console.error('Failed to delete stage:', err);
+                throw err;
+            }
+        }
+    };
+
+    // Refresh data from API
+    const refreshData = async () => {
+        if (!USE_API) return;
+
+        try {
+            const [projectsData, employeesData, departmentsData, rolesData, erpRolesData] = await Promise.all([
+                projectsApi.getAll(),
+                employeesApi.getAll(),
+                departmentsApi.getAll(),
+                rolesApi.getAll(),
+                erpRolesApi.getAll(),
+            ]);
+            setProjects(projectsData);
+            setEmployees(employeesData);
+            setDepartments(departmentsData);
+            setRoles(rolesData);
+            setErpRoles(erpRolesData);
+        } catch (err) {
+            console.error('Refresh failed:', err);
+        }
+    };
+
+    return (
+        <DataContext.Provider value={{
+            projects, addProject, updateProject, deleteProject,
+            employees, addEmployee, updateEmployee, deleteEmployee, loadEmployees,
+            departments, addDepartment, updateDepartment, deleteDepartment,
+            tasks, addTask, updateTask, deleteTask, loadProjectTasks,
+            roles, erpRoles, grades, ROLES, GRADES,
+            addStage, updateStage, deleteStage,
+            isLoading, error, refreshData,
+            useApi: USE_API
+        }}>
+            {children}
+        </DataContext.Provider>
+    );
+};

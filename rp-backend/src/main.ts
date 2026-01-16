@@ -1,0 +1,63 @@
+import express, { Request, Response, NextFunction } from 'express';
+import cors from 'cors';
+import dotenv from 'dotenv';
+import { PrismaClient } from '@prisma/client';
+
+import authRouter from './routes/auth';
+import departmentsRouter from './routes/departments';
+import employeesRouter from './routes/employees';
+import projectsRouter from './routes/projects';
+import tasksRouter from './routes/tasks';
+import allocationsRouter from './routes/allocations';
+import analyticsRouter from './routes/analytics';
+import epicsRouter from './routes/epics';
+import rolesRouter from './routes/roles';
+import erpRolesRouter from './routes/erp-roles';
+import stagesRouter from './routes/stages';
+
+dotenv.config();
+
+const app = express();
+const prisma = new PrismaClient();
+const PORT = process.env.PORT || 3001;
+
+// Middleware
+app.use(cors());
+app.use(express.json());
+
+// Health check
+app.get('/health', (req, res) => {
+    res.json({ status: 'ok', timestamp: new Date().toISOString() });
+});
+
+// Routes
+app.use('/api/auth', authRouter);
+app.use('/api/departments', departmentsRouter);
+app.use('/api/employees', employeesRouter);
+app.use('/api/projects', projectsRouter);
+app.use('/api/tasks', tasksRouter);
+app.use('/api/allocations', allocationsRouter);
+app.use('/api/analytics', analyticsRouter);
+app.use('/api/epics', epicsRouter);
+app.use('/api/roles', rolesRouter);
+app.use('/api/erp-roles', erpRolesRouter);
+app.use('/api/stages', stagesRouter);
+
+// Error handler
+app.use((err: Error, req: Request, res: Response, next: NextFunction) => {
+    console.error('Error:', err.message);
+    res.status(500).json({ error: err.message || 'Internal Server Error' });
+});
+
+// Start server
+app.listen(PORT, () => {
+    console.log(`🚀 Backend API running on http://localhost:${PORT}`);
+});
+
+// Graceful shutdown
+process.on('SIGTERM', async () => {
+    await prisma.$disconnect();
+    process.exit(0);
+});
+
+export { prisma };

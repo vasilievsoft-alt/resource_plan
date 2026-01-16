@@ -1,0 +1,267 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ========== IAM ==========
+
+model User {
+  id              String   @id @default(uuid())
+  login           String   @unique
+  passwordHash    String   @map("password_hash")
+  isSuperadmin    Boolean  @default(false) @map("is_superadmin")
+  
+  // Global permissions
+  canEditProjectList   Boolean @default(false) @map("can_edit_project_list")
+  canEditEmployeeList  Boolean @default(false) @map("can_edit_employee_list")
+  
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+  
+  projectAccess   ProjectAccess[]
+  departmentAccess DepartmentAccess[]
+
+  @@map("users")
+}
+
+model ProjectAccess {
+  id              String   @id @default(uuid())
+  userId          String   @map("user_id")
+  projectId       String   @map("project_id")
+  permissionLevel String   @default("read") @map("permission_level") // read, write_wbs, write_meta
+  
+  user            User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  project         Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  
+  @@unique([userId, projectId])
+  @@map("project_access")
+}
+
+model DepartmentAccess {
+  id              String     @id @default(uuid())
+  userId          String     @map("user_id")
+  departmentId    String     @map("department_id")
+  permissionLevel String     @default("read") @map("permission_level") // read, manage_allocations
+  
+  user            User       @relation(fields: [userId], references: [id], onDelete: Cascade)
+  department      Department @relation(fields: [departmentId], references: [id], onDelete: Cascade)
+  
+  @@unique([userId, departmentId])
+  @@map("department_access")
+}
+
+// ========== DICTIONARIES ==========
+
+model Department {
+  id        String   @id @default(uuid())
+  name      String
+  createdAt DateTime @default(now()) @map("created_at")
+
+  employees        Employee[]
+  departmentAccess DepartmentAccess[]
+
+  @@map("departments")
+}
+
+// Технологические роли (справочник)
+model Role {
+  id        String     @id @default(uuid())
+  name      String     @unique
+  createdAt DateTime   @default(now()) @map("created_at")
+
+  employees      Employee[]
+  projectRoles   ProjectRole[]
+  taskEstimates  TaskRoleEstimate[]
+  taskAssignments TaskAssignment[]
+
+  @@map("roles")
+}
+
+// ERP роли (справочник)
+model ERPRole {
+  id        String     @id @default(uuid())
+  name      String     @unique
+  createdAt DateTime   @default(now()) @map("created_at")
+
+  employees Employee[]
+
+  @@map("erp_roles")
+}
+
+model Grade {
+  id        String     @id @default(uuid())
+  name      String     @unique
+  employees Employee[]
+
+  @@map("grades")
+}
+
+// ========== EMPLOYEES ==========
+
+model Employee {
+  id           String   @id @default(uuid())
+  fullName     String   @map("full_name")
+  departmentId String   @map("department_id")
+  roleId       String   @map("role_id")         // Технологическая роль
+  gradeId      String   @map("grade_id")
+  erpRoleId    String?  @map("erp_role_id")     // ERP роль (связь)
+  rate         Int      @default(100)            // Ставка: 10-100% (влияет на часы в месяц)
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  department      Department        @relation(fields: [departmentId], references: [id])
+  role            Role              @relation(fields: [roleId], references: [id])
+  grade           Grade             @relation(fields: [gradeId], references: [id])
+  erpRole         ERPRole?          @relation(fields: [erpRoleId], references: [id])
+  allocations     Allocation[]
+  taskAssignments TaskAssignment[]
+
+  @@map("employees")
+}
+
+// ========== ALLOCATIONS (Monthly Planning) ==========
+
+model Allocation {
+  id          String @id @default(uuid())
+  employeeId  String @map("employee_id")
+  projectId   String @map("project_id")
+  year        Int
+  month       Int    // 1-12
+  hours       Int    @default(0) // hours per month
+
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  project  Project  @relation(fields: [projectId], references: [id], onDelete: Cascade)
+
+  @@unique([employeeId, projectId, year, month])
+  @@map("allocations")
+}
+
+// ========== PROJECTS & WBS ==========
+
+model Project {
+  id           String   @id @default(uuid())
+  name         String
+  contractCode String   @map("contract_code")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  stages        Stage[]
+  tasks         Task[]
+  epics         Epic[]
+  allocations   Allocation[]
+  projectAccess ProjectAccess[]
+  projectRoles  ProjectRole[]     // Технологические роли, назначенные на проект
+
+  @@map("projects")
+}
+
+// ========== STAGES (Этапы проекта) ==========
+
+model Stage {
+  id        String    @id @default(uuid())
+  projectId String    @map("project_id")
+  name      String                          // Название этапа
+  erpName   String?   @map("erp_name")      // ERP название
+  startDate DateTime? @map("start_date")    // Срок начала
+  endDate   DateTime? @map("end_date")      // Срок завершения
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  tasks   Task[]
+
+  @@map("stages")
+}
+
+// ========== PROJECT ROLES (Роли назначенные на проект) ==========
+
+model ProjectRole {
+  id        String   @id @default(uuid())
+  projectId String   @map("project_id")
+  roleId    String   @map("role_id")
+  createdAt DateTime @default(now()) @map("created_at")
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  role    Role    @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, roleId])
+  @@map("project_roles")
+}
+
+// ========== EPICS ==========
+
+model Epic {
+  id        String   @id @default(uuid())
+  projectId String   @map("project_id")
+  name      String
+  kaitenId  String?  @map("kaiten_id")  // ID в системе Kaiten
+  createdAt DateTime @default(now()) @map("created_at")
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  tasks   Task[]
+
+  @@map("epics")
+}
+
+// ========== TASKS ==========
+
+model Task {
+  id               String    @id @default(uuid())
+  projectId        String    @map("project_id")
+  epicId           String?   @map("epic_id")
+  stageId          String?   @map("stage_id")       // Связь с этапом
+  system           String?
+  result           String
+  value            String?                          // УТП (ценность)
+  externalLink     String?   @map("external_link")  // Ссылка на задачу
+  priority         Float     @default(5)
+  statusPercent    Int       @default(0) @map("status_percent")
+  complexityGlobal Int       @default(1) @map("complexity_global") // 1-3
+  startDate        DateTime  @map("start_date")
+  releaseDate      DateTime  @map("release_date")
+  createdAt        DateTime  @default(now()) @map("created_at")
+
+  project     Project            @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  epic        Epic?              @relation(fields: [epicId], references: [id], onDelete: SetNull)
+  stage       Stage?             @relation(fields: [stageId], references: [id], onDelete: SetNull)
+  roleDetails TaskRoleEstimate[]
+  assignments TaskAssignment[]
+
+  @@map("tasks")
+}
+
+// ========== TASK ROLE ESTIMATES (Оценки трудозатрат по ролям) ==========
+
+model TaskRoleEstimate {
+  id             String    @id @default(uuid())
+  taskId         String    @map("task_id")
+  roleId         String    @map("role_id")       // Технологическая роль
+  hoursEstimate  Int       @default(0) @map("hours_estimate")
+  complexity     Int       @default(1) // 1-3
+  description    String?
+  milestoneDate  DateTime? @map("milestone_date")
+
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  role Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@unique([taskId, roleId])
+  @@map("task_role_estimates")
+}
+
+// ========== TASK ASSIGNMENTS (Сотрудник на задаче) ==========
+
+model TaskAssignment {
+  id         String @id @default(uuid())
+  taskId     String @map("task_id")
+  employeeId String @map("employee_id")
+  roleId     String @map("role_id")      // В какой роли участвует
+  percentage Int    @default(100)         // % участия сотрудника в этой задаче (0-100)
+
+  task     Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  employee Employee @relation(fields: [employeeId], references: [id], onDelete: Cascade)
+  role     Role     @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@unique([taskId, employeeId, roleId])
+  @@map("task_assignments")
+}

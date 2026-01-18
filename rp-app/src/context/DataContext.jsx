@@ -118,13 +118,19 @@ export const DataProvider = ({ children }) => {
         if (USE_API) {
             try {
                 await projectsApi.delete(projectId);
+                // Remove project from state
                 setProjects(projects.filter(p => p.id !== projectId));
+                // Remove tasks associated with the deleted project
+                setTasks(tasks.filter(t => t.projectId !== projectId));
+                // Reload employees to update allocations (they are cascade-deleted in DB)
+                await loadEmployees();
             } catch (err) {
                 console.error('Failed to delete project:', err);
                 throw err;
             }
         } else {
             setProjects(projects.filter(p => p.id !== projectId));
+            setTasks(tasks.filter(t => t.projectId !== projectId));
         }
     };
 
@@ -327,6 +333,21 @@ export const DataProvider = ({ children }) => {
         }
     };
 
+    // Reload a single project (useful after WBS import)
+    const reloadProject = async (projectId) => {
+        if (!USE_API) return;
+        try {
+            const updatedProject = await projectsApi.getById(projectId);
+            setProjects(prev => prev.map(p => p.id === projectId ? updatedProject : p));
+            // Also reload tasks for this project
+            await loadProjectTasks(projectId);
+            return updatedProject;
+        } catch (err) {
+            console.error('Failed to reload project:', err);
+            throw err;
+        }
+    };
+
     return (
         <DataContext.Provider value={{
             projects, addProject, updateProject, deleteProject,
@@ -335,7 +356,7 @@ export const DataProvider = ({ children }) => {
             tasks, addTask, updateTask, deleteTask, loadProjectTasks,
             roles, erpRoles, grades, ROLES, GRADES,
             addStage, updateStage, deleteStage,
-            isLoading, error, refreshData,
+            isLoading, error, refreshData, reloadProject,
             useApi: USE_API
         }}>
             {children}

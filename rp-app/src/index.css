@@ -42,7 +42,12 @@ a:hover {
   color: var(--accent-secondary);
 }
 
-h1, h2, h3, h4, h5, h6 {
+h1,
+h2,
+h3,
+h4,
+h5,
+h6 {
   color: var(--text-primary);
   font-weight: 600;
   margin-bottom: 0.5em;
@@ -169,13 +174,33 @@ tr:hover td {
   font-weight: 600;
 }
 
-.badge-blue { background: rgba(59, 130, 246, 0.2); color: #60a5fa; }
-.badge-green { background: rgba(16, 185, 129, 0.2); color: #34d399; }
-.badge-yellow { background: rgba(245, 158, 11, 0.2); color: #fbbf24; }
-.badge-red { background: rgba(239, 68, 68, 0.2); color: #f87171; }
-.badge-purple { background: rgba(139, 92, 246, 0.2); color: #a78bfa; }
+.badge-blue {
+  background: rgba(59, 130, 246, 0.2);
+  color: #60a5fa;
+}
 
-input, select {
+.badge-green {
+  background: rgba(16, 185, 129, 0.2);
+  color: #34d399;
+}
+
+.badge-yellow {
+  background: rgba(245, 158, 11, 0.2);
+  color: #fbbf24;
+}
+
+.badge-red {
+  background: rgba(239, 68, 68, 0.2);
+  color: #f87171;
+}
+
+.badge-purple {
+  background: rgba(139, 92, 246, 0.2);
+  color: #a78bfa;
+}
+
+input,
+select {
   background-color: var(--bg-primary);
   border: 1px solid var(--bg-tertiary);
   color: var(--text-primary);
@@ -185,7 +210,22 @@ input, select {
   font-size: 0.9rem;
 }
 
-input:focus, select:focus {
+input:focus,
+select:focus {
   border-color: var(--accent-primary);
   box-shadow: 0 0 0 2px rgba(59, 130, 246, 0.2);
+}
+
+@keyframes spin {
+  from {
+    transform: rotate(0deg);
+  }
+
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.animate-spin {
+  animation: spin 1s linear infinite;
 }

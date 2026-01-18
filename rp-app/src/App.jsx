@@ -12,6 +12,7 @@ import Departments from './pages/Departments';
 import WBS from './pages/WBS';
 import Dashboard from './pages/Dashboard';
 import Login from './pages/Login';
+import Admin from './pages/Admin';
 
 // Protected Route Component
 const ProtectedRoute = ({ children }) => {
@@ -49,6 +50,7 @@ function AppRoutes() {
         <Route path="employees" element={<Employees />} />
         <Route path="departments" element={<Departments />} />
         <Route path="wbs" element={<WBS />} />
+        <Route path="admin" element={<Admin />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>

@@ -147,6 +147,8 @@ model Project {
   contractCode String   @map("contract_code")
   createdAt    DateTime @default(now()) @map("created_at")
 
+  hourRate     Int      @default(0) @map("hour_rate") // Стоимость проектного часа
+
   stages        Stage[]
   tasks         Task[]
   epics         Epic[]
@@ -221,6 +223,12 @@ model Task {
   startDate        DateTime  @map("start_date")
   releaseDate      DateTime  @map("release_date")
   createdAt        DateTime  @default(now()) @map("created_at")
+
+  workVolume       String?   @map("work_volume")      // Объем работ
+  subProject       String?   @map("sub_project")      // Система-подпроект
+  plannedAcceptanceDate DateTime? @map("planned_acceptance_date") // Плановый срок приемки
+  estimatedCost    Float?    @map("estimated_cost")   // Ориентировочная стоимость
+  sdNumber         String?   @map("sd_number")        // Номер СД
 
   project     Project            @relation(fields: [projectId], references: [id], onDelete: Cascade)
   epic        Epic?              @relation(fields: [epicId], references: [id], onDelete: SetNull)

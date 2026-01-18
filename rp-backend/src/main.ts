@@ -14,6 +14,7 @@ import epicsRouter from './routes/epics';
 import rolesRouter from './routes/roles';
 import erpRolesRouter from './routes/erp-roles';
 import stagesRouter from './routes/stages';
+import adminRouter from './routes/admin';
 
 dotenv.config();
 
@@ -42,6 +43,7 @@ app.use('/api/epics', epicsRouter);
 app.use('/api/roles', rolesRouter);
 app.use('/api/erp-roles', erpRolesRouter);
 app.use('/api/stages', stagesRouter);
+app.use('/api/admin', adminRouter);
 
 // Error handler
 app.use((err: Error, req: Request, res: Response, next: NextFunction) => {

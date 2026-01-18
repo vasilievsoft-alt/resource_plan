@@ -19,6 +19,9 @@ const TECH_ROLES = [
     'Специалист по расчетам режимов',
     'Специалист по расчетам РЗА',
     'Аналитик по режимам',
+    'Архитектор',
+    'Аналитик расчеты',
+    'Аналитик расчеты 2.0',
 ];
 
 // ERP роли (базовый набор)
@@ -185,17 +188,17 @@ async function main() {
     await prisma.allocation.upsert({
         where: { employeeId_projectId_year_month: { employeeId: emp1.id, projectId: project1.id, year: 2024, month: 1 } },
         update: {},
-        create: { employeeId: emp1.id, projectId: project1.id, year: 2024, month: 1, loadPercent: 50 },
+        create: { employeeId: emp1.id, projectId: project1.id, year: 2024, month: 1, hours: 80 },
     });
     await prisma.allocation.upsert({
         where: { employeeId_projectId_year_month: { employeeId: emp1.id, projectId: project2.id, year: 2024, month: 1 } },
         update: {},
-        create: { employeeId: emp1.id, projectId: project2.id, year: 2024, month: 1, loadPercent: 50 },
+        create: { employeeId: emp1.id, projectId: project2.id, year: 2024, month: 1, hours: 80 },
     });
     await prisma.allocation.upsert({
         where: { employeeId_projectId_year_month: { employeeId: emp2.id, projectId: project1.id, year: 2024, month: 1 } },
         update: {},
-        create: { employeeId: emp2.id, projectId: project1.id, year: 2024, month: 1, loadPercent: 100 },
+        create: { employeeId: emp2.id, projectId: project1.id, year: 2024, month: 1, hours: 160 },
     });
     console.log('  ✓ Allocations created');
 

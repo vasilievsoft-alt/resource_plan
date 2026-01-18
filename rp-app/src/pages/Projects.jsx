@@ -1,18 +1,23 @@
 import React, { useState } from 'react';
 import { useData } from '../context/DataContext';
-import { Plus, Edit2, Trash2, ChevronDown, ChevronUp } from 'lucide-react';
+import { Plus, Edit2, Trash2, ChevronDown, ChevronUp, Upload, FileDown, CheckCircle, AlertCircle, Loader2, Shield } from 'lucide-react';
+import { adminApi } from '../api/client';
 
 const Projects = () => {
-    const { projects, addProject, updateProject, deleteProject, roles } = useData();
+    const { projects, addProject, updateProject, deleteProject, roles, reloadProject } = useData();
     const [isEditing, setIsEditing] = useState(false);
     const [currentProject, setCurrentProject] = useState(null);
     const [expandedProject, setExpandedProject] = useState(null);
+    const [isImporting, setIsImporting] = useState(false);
+    const [importResult, setImportResult] = useState(null);
+    const [importError, setImportError] = useState(null);
 
     const initialFormState = {
         name: '',
         contractCode: '',
         stages: [{ name: '', erpName: '', startDate: '', endDate: '' }],
-        roleIds: []
+        roleIds: [],
+        hourRate: 0
     };
     const [formData, setFormData] = useState(initialFormState);
 
@@ -27,7 +32,8 @@ const Projects = () => {
                 startDate: s.startDate ? s.startDate.split('T')[0] : '',
                 endDate: s.endDate ? s.endDate.split('T')[0] : ''
             })) : [{ name: '', erpName: '', startDate: '', endDate: '' }],
-            roleIds: project.projectRoles?.map(pr => pr.roleId) || []
+            roleIds: project.projectRoles?.map(pr => pr.roleId) || [],
+            hourRate: project.hourRate || 0
         });
         setIsEditing(true);
     };
@@ -50,7 +56,8 @@ const Projects = () => {
                 startDate: s.startDate || null,
                 endDate: s.endDate || null
             })),
-            roleIds: formData.roleIds
+            roleIds: formData.roleIds,
+            hourRate: Number(formData.hourRate)
         };
 
         try {
@@ -138,6 +145,15 @@ const Projects = () => {
                                     required
                                 />
                             </div>
+                            <div>
+                                <label style={{ display: 'block', marginBottom: '0.5rem', color: 'var(--text-secondary)' }}>Стоимость часа (проектная)</label>
+                                <input
+                                    type="number"
+                                    style={{ width: '100%' }}
+                                    value={formData.hourRate}
+                                    onChange={e => setFormData({ ...formData, hourRate: Number(e.target.value) })}
+                                />
+                            </div>
                         </div>
 
                         {/* Этапы */}
@@ -198,9 +214,134 @@ const Projects = () => {
                         </div>
 
                         <div style={{ display: 'flex', gap: '1rem', justifyContent: 'flex-end' }}>
-                            <button type="button" className="btn btn-secondary" onClick={() => setIsEditing(false)}>Отмена</button>
+                            <button type="button" className="btn btn-secondary" onClick={() => {
+                                setIsEditing(false);
+                                setImportResult(null);
+                                setImportError(null);
+                            }}>Отмена</button>
                             <button type="submit" className="btn btn-primary">Сохранить</button>
                         </div>
+
+                        {/* WBS Import Section (Only for existing projects) */}
+                        {currentProject && (
+                            <div style={{ marginTop: '2rem', paddingTop: '2rem', borderTop: '1px solid var(--border-color)' }}>
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '1rem', marginBottom: '1.5rem' }}>
+                                    <div style={{
+                                        width: '40px',
+                                        height: '40px',
+                                        borderRadius: '10px',
+                                        backgroundColor: 'rgba(59, 130, 246, 0.1)',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        color: 'var(--accent-primary)'
+                                    }}>
+                                        <FileDown size={20} />
+                                    </div>
+                                    <div>
+                                        <h3 style={{ fontSize: '1.1rem', fontWeight: '700' }}>Импорт WBS из Excel</h3>
+                                        <p style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Загрузите .xlsx файл (лист "Оценка ТРЗ") для автоматического создания этапов и задач</p>
+                                    </div>
+                                </div>
+
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '1rem' }}>
+                                    <input
+                                        type="file"
+                                        id="wbs-import-input"
+                                        accept=".xlsx"
+                                        style={{ display: 'none' }}
+                                        onChange={async (e) => {
+                                            const file = e.target.files[0];
+                                            if (!file) return;
+
+                                            setIsImporting(true);
+                                            setImportError(null);
+                                            setImportResult(null);
+
+                                            try {
+                                                const res = await adminApi.importWBS(currentProject.id, file);
+                                                setImportResult(res.results);
+                                                // Refresh project data to show new stages/tasks
+                                                const updatedProject = await reloadProject(currentProject.id);
+                                                if (updatedProject) {
+                                                    setCurrentProject(updatedProject);
+                                                    // Also update formData to reflect new stages and roles
+                                                    setFormData(prev => ({
+                                                        ...prev,
+                                                        stages: updatedProject.stages?.length > 0 ? updatedProject.stages.map(s => ({
+                                                            name: s.name,
+                                                            erpName: s.erpName || '',
+                                                            startDate: s.startDate ? s.startDate.split('T')[0] : '',
+                                                            endDate: s.endDate ? s.endDate.split('T')[0] : ''
+                                                        })) : [{ name: '', erpName: '', startDate: '', endDate: '' }],
+                                                        roleIds: updatedProject.projectRoles?.map(pr => pr.roleId) || []
+                                                    }));
+                                                }
+                                            } catch (err) {
+                                                setImportError(err.response?.data?.error || 'Ошибка при импорте WBS');
+                                            } finally {
+                                                setIsImporting(false);
+                                                e.target.value = '';
+                                            }
+                                        }}
+                                    />
+                                    <label
+                                        htmlFor="wbs-import-input"
+                                        className="btn btn-secondary"
+                                        style={{ cursor: isImporting ? 'not-allowed' : 'pointer', gap: '0.5rem' }}
+                                    >
+                                        {isImporting ? <Loader2 size={18} className="animate-spin" /> : <Upload size={18} />}
+                                        Выбрать файл и импортировать
+                                    </label>
+                                </div>
+
+                                {importError && (
+                                    <div style={{
+                                        marginTop: '1rem',
+                                        padding: '0.75rem',
+                                        backgroundColor: 'rgba(239, 68, 68, 0.1)',
+                                        borderRadius: '8px',
+                                        color: '#ef4444',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        gap: '0.5rem',
+                                        fontSize: '0.875rem'
+                                    }}>
+                                        <AlertCircle size={16} />
+                                        <span>{importError}</span>
+                                    </div>
+                                )}
+
+                                {importResult && (
+                                    <div style={{
+                                        marginTop: '1rem',
+                                        padding: '1rem',
+                                        backgroundColor: 'rgba(34, 197, 94, 0.05)',
+                                        border: '1px solid rgba(34, 197, 94, 0.1)',
+                                        borderRadius: '8px',
+                                        fontSize: '0.875rem'
+                                    }}>
+                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: '#22c55e', marginBottom: '0.5rem' }}>
+                                            <CheckCircle size={16} />
+                                            <span style={{ fontWeight: '600' }}>WBS успешно импортирована</span>
+                                        </div>
+                                        <div style={{ display: 'flex', gap: '1.5rem', color: 'var(--text-secondary)', flexWrap: 'wrap' }}>
+                                            {importResult.rowsProcessed > 0 && <span>Строк обработано: <strong>{importResult.rowsProcessed}</strong></span>}
+                                            <span>Этапов: <strong>{importResult.stages}</strong>{importResult.stagesReused > 0 && ` (+${importResult.stagesReused} существ.)`}</span>
+                                            <span>Эпиков: <strong>{importResult.epics}</strong>{importResult.epicsReused > 0 && ` (+${importResult.epicsReused} существ.)`}</span>
+                                            <span>Задач: <strong>{importResult.tasks}</strong></span>
+                                            {importResult.rolesAssigned > 0 && <span>Оценок ролей: <strong>{importResult.rolesAssigned}</strong></span>}
+                                            {importResult.projectRolesCreated > 0 && <span>Ролей проекта: <strong>{importResult.projectRolesCreated}</strong></span>}
+                                        </div>
+                                        {importResult.missingRoles && importResult.missingRoles.length > 0 && (
+                                            <div style={{ marginTop: '0.75rem', padding: '0.5rem', backgroundColor: 'rgba(245, 158, 11, 0.1)', borderRadius: '4px', color: '#f59e0b' }}>
+                                                <span style={{ fontWeight: '500' }}>⚠️ Не найдены роли:</span> {importResult.missingRoles.join(', ')}
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
+                            </div>
+                        )}
                     </form>
                 </div>
             )}
@@ -214,6 +355,7 @@ const Projects = () => {
                             <th>Шифр договора</th>
                             <th>Этапы</th>
                             <th>Роли</th>
+                            <th>Ставка</th>
                             <th style={{ width: '100px' }}>Действия</th>
                         </tr>
                     </thead>
@@ -245,6 +387,9 @@ const Projects = () => {
                                     </td>
                                     <td>
                                         <span className="badge">{project.projectRoles?.length || 0} ролей</span>
+                                    </td>
+                                    <td>
+                                        <span className="badge badge-yellow">{project.hourRate || 0} ₽</span>
                                     </td>
                                     <td>
                                         <div style={{ display: 'flex', gap: '0.5rem' }}>

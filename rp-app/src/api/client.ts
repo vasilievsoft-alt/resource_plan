@@ -250,4 +250,28 @@ export const epicsApi = {
     },
 };
 
+// ========== ADMIN ==========
+export const adminApi = {
+    importStaff: async (file: File) => {
+        const formData = new FormData();
+        formData.append('file', file);
+        const res = await api.post('/admin/import-staff', formData, {
+            headers: {
+                'Content-Type': 'multipart/form-data',
+            },
+        });
+        return res.data;
+    },
+    importWBS: async (projectId: string, file: File) => {
+        const formData = new FormData();
+        formData.append('file', file);
+        const res = await api.post(`/admin/import-wbs/${projectId}`, formData, {
+            headers: {
+                'Content-Type': 'multipart/form-data',
+            },
+        });
+        return res.data;
+    },
+};
+
 export default api;

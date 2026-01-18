@@ -1,7 +1,7 @@
 
 import React from 'react';
 import { NavLink, Outlet } from 'react-router-dom';
-import { LayoutDashboard, Users, Briefcase, GitPullRequest, Layers, LogOut, User } from 'lucide-react';
+import { LayoutDashboard, Users, Briefcase, GitPullRequest, Layers, LogOut, User, Shield } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 
 const Layout = () => {
@@ -14,6 +14,10 @@ const Layout = () => {
         { to: '/departments', icon: <Layers size={20} />, label: 'Отделы' },
         { to: '/wbs', icon: <GitPullRequest size={20} />, label: 'WBS & Задачи' },
     ];
+
+    if (user?.isSuperadmin) {
+        navItems.push({ to: '/admin', icon: <Shield size={20} />, label: 'Администрирование' });
+    }
 
     return (
         <div style={{ display: 'flex', minHeight: '100vh' }}>

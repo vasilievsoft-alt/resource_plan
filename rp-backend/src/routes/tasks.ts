@@ -46,7 +46,7 @@ router.post('/', authMiddleware, async (req: AuthRequest, res: Response) => {
         const {
             projectId, epicId, stageId, system, result, value, externalLink,
             priority, statusPercent, complexityGlobal, startDate, releaseDate,
-            roleDetails, assignments
+            roleDetails, assignments, workVolume, subProject, plannedAcceptanceDate, sdNumber
         } = req.body;
 
         if (!projectId) {
@@ -56,6 +56,10 @@ router.post('/', authMiddleware, async (req: AuthRequest, res: Response) => {
         if (!await canEditWBS(req.user, projectId)) {
             return res.status(403).json({ error: 'Forbidden: No WBS edit access for this project' });
         }
+
+        const totalHours = roleDetails ? roleDetails.reduce((sum: number, d: any) => sum + (d.hoursEstimate ?? 0), 0) : 0;
+        const project = await prisma.project.findUnique({ where: { id: projectId } });
+        const estimatedCost = totalHours * (project?.hourRate ?? 0);
 
         const task = await prisma.task.create({
             data: {
@@ -71,6 +75,11 @@ router.post('/', authMiddleware, async (req: AuthRequest, res: Response) => {
                 complexityGlobal: complexityGlobal ?? 1,
                 startDate: startDate ? new Date(startDate) : new Date(),
                 releaseDate: releaseDate ? new Date(releaseDate) : new Date(),
+                workVolume: workVolume || null,
+                subProject: subProject || null,
+                plannedAcceptanceDate: plannedAcceptanceDate ? new Date(plannedAcceptanceDate) : null,
+                sdNumber: sdNumber || null,
+                estimatedCost,
                 roleDetails: roleDetails ? {
                     create: roleDetails.map((d: any) => ({
                         roleId: d.roleId,
@@ -116,7 +125,7 @@ router.put('/:id', authMiddleware, async (req: AuthRequest, res: Response) => {
         const {
             epicId, stageId, system, result, value, externalLink,
             priority, statusPercent, complexityGlobal, startDate, releaseDate,
-            roleDetails, assignments
+            roleDetails, assignments, workVolume, subProject, plannedAcceptanceDate, sdNumber
         } = req.body;
 
         // Update task
@@ -158,6 +167,27 @@ router.put('/:id', authMiddleware, async (req: AuthRequest, res: Response) => {
                     },
                 });
             }
+        }
+
+        // recalculate cost
+        const updatedTaskWithDetails = await prisma.task.findUnique({
+            where: { id: task.id },
+            include: { roleDetails: true, project: true }
+        });
+        if (updatedTaskWithDetails) {
+            const totalHours = updatedTaskWithDetails.roleDetails.reduce((sum, d) => sum + d.hoursEstimate, 0);
+            const hourRate = updatedTaskWithDetails.project.hourRate;
+
+            await prisma.task.update({
+                where: { id: task.id },
+                data: {
+                    workVolume: workVolume !== undefined ? workVolume : undefined,
+                    subProject: subProject !== undefined ? subProject : undefined,
+                    plannedAcceptanceDate: plannedAcceptanceDate ? new Date(plannedAcceptanceDate) : undefined,
+                    sdNumber: sdNumber !== undefined ? sdNumber : undefined,
+                    estimatedCost: totalHours * hourRate
+                }
+            });
         }
 
         // Update assignments if provided

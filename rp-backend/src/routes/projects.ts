@@ -78,7 +78,7 @@ router.post('/', authMiddleware, async (req: AuthRequest, res: Response) => {
             return res.status(403).json({ error: 'Forbidden: No permission to create projects' });
         }
 
-        const { name, contractCode, stages, roleIds } = req.body;
+        const { name, contractCode, stages, roleIds, hourRate } = req.body;
         if (!name || !contractCode) {
             return res.status(400).json({ error: 'Name and contractCode are required' });
         }
@@ -87,6 +87,7 @@ router.post('/', authMiddleware, async (req: AuthRequest, res: Response) => {
             data: {
                 name,
                 contractCode,
+                hourRate: hourRate ?? 0,
                 stages: stages ? {
                     create: stages.map((s: any) => ({
                         name: s.name,
@@ -123,13 +124,31 @@ router.put('/:id', authMiddleware, async (req: AuthRequest, res: Response) => {
             }
         }
 
-        const { name, contractCode, stages, roleIds } = req.body;
+        const { name, contractCode, stages, roleIds, hourRate } = req.body;
+
+        const oldProject = await prisma.project.findUnique({ where: { id: req.params.id } });
 
         // Update basic project info
         const project = await prisma.project.update({
             where: { id: req.params.id },
-            data: { name, contractCode },
+            data: { name, contractCode, hourRate },
         });
+
+        // If hourRate changed, update all tasks' estimatedCost
+        if (hourRate !== undefined && hourRate !== oldProject?.hourRate) {
+            const tasks = await prisma.task.findMany({
+                where: { projectId: project.id },
+                include: { roleDetails: true }
+            });
+
+            for (const task of tasks) {
+                const totalHours = task.roleDetails.reduce((sum, d) => sum + d.hoursEstimate, 0);
+                await prisma.task.update({
+                    where: { id: task.id },
+                    data: { estimatedCost: totalHours * hourRate }
+                });
+            }
+        }
 
         // Update stages if provided
         if (stages && Array.isArray(stages)) {

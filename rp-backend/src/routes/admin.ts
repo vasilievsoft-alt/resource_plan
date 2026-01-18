@@ -1,0 +1,586 @@
+import { Router, Response } from 'express';
+import { PrismaClient } from '@prisma/client';
+import multer from 'multer';
+import * as XLSX from 'xlsx';
+import { authMiddleware, AuthRequest } from '../middleware/auth';
+
+const router = Router();
+const prisma = new PrismaClient();
+const upload = multer({ storage: multer.memoryStorage() });
+
+router.post('/import-staff', authMiddleware, upload.single('file'), async (req: AuthRequest, res: Response) => {
+    try {
+        if (!req.user?.isSuperadmin) {
+            return res.status(403).json({ error: 'Forbidden: Only superadmin can import staff' });
+        }
+
+        if (!req.file) {
+            return res.status(400).json({ error: 'No file uploaded' });
+        }
+
+        const workbook = XLSX.read(req.file.buffer, { type: 'buffer' });
+        const sheetName = "Команда";
+        const worksheet = workbook.Sheets[sheetName];
+
+        if (!worksheet) {
+            return res.status(400).json({ error: `Sheet "${sheetName}" not found` });
+        }
+
+        // Convert to array of arrays (A=0, B=1, C=2, D=3, E=4)
+        const data = XLSX.utils.sheet_to_json(worksheet, { header: 1 }) as any[][];
+
+        const results = {
+            departmentsCreated: 0,
+            erpRolesCreated: 0,
+            techRolesCreated: 0,
+            employeesCreated: 0,
+            skipped: 0,
+            errors: [] as string[]
+        };
+
+        // Cache for lookup
+        const deptMap = new Map<string, string>();
+        const erpRoleMap = new Map<string, string>();
+        const techRoleMap = new Map<string, string>();
+
+        // Ensure we have at least one grade (required by Employee model)
+        let defaultGrade = await prisma.grade.findFirst();
+        if (!defaultGrade) {
+            defaultGrade = await prisma.grade.create({ data: { name: 'Default' } });
+        }
+
+        // First pass: Import Departments, ERP Roles, Tech Roles
+        for (let i = 0; i < data.length; i++) {
+            const row = data[i];
+            if (!row || row.length === 0) continue;
+
+            const deptName = row[0]?.toString().trim();
+            const fullName = row[1]?.toString().trim();
+            const erpRoleName = row[2]?.toString().trim();
+            const techRoleName = row[4]?.toString().trim();
+
+            // 1.1 Departments
+            if (deptName && fullName && erpRoleName) {
+                if (!deptMap.has(deptName)) {
+                    let dept = await prisma.department.findFirst({ where: { name: deptName } });
+                    if (!dept) {
+                        dept = await prisma.department.create({ data: { name: deptName } });
+                        results.departmentsCreated++;
+                    }
+                    deptMap.set(deptName, dept.id);
+                }
+            }
+
+            // 2.1 ERP Roles
+            if (erpRoleName && deptName && fullName) {
+                if (!erpRoleMap.has(erpRoleName)) {
+                    let erpRole = await prisma.eRPRole.findFirst({ where: { name: erpRoleName } });
+                    if (!erpRole) {
+                        erpRole = await prisma.eRPRole.create({ data: { name: erpRoleName } });
+                        results.erpRolesCreated++;
+                    }
+                    erpRoleMap.set(erpRoleName, erpRole.id);
+                }
+            }
+
+            // 3.1 Tech Roles
+            if (techRoleName && deptName && fullName) {
+                if (!techRoleMap.has(techRoleName)) {
+                    let techRole = await prisma.role.findFirst({ where: { name: techRoleName } });
+                    if (!techRole) {
+                        techRole = await prisma.role.create({ data: { name: techRoleName } });
+                        results.techRolesCreated++;
+                    }
+                    techRoleMap.set(techRoleName, techRole.id);
+                }
+            }
+        }
+
+        // Second pass: Import Employees
+        for (let i = 0; i < data.length; i++) {
+            const row = data[i];
+            if (!row || row.length === 0) continue;
+
+            const deptName = row[0]?.toString().trim();
+            const fullName = row[1]?.toString().trim();
+            const erpRoleName = row[2]?.toString().trim();
+            const rateRaw = row[3];
+            const techRoleName = row[4]?.toString().trim();
+
+            // Condition for employee import: A and C must have values
+            if (fullName && deptName && erpRoleName) {
+                const existingEmployee = await prisma.employee.findFirst({ where: { fullName } });
+                if (existingEmployee) {
+                    results.skipped++;
+                    continue;
+                }
+
+                const deptId = deptMap.get(deptName);
+                const erpRoleId = erpRoleMap.get(erpRoleName);
+                const techRoleId = techRoleName ? techRoleMap.get(techRoleName) : null;
+
+                if (!deptId || !erpRoleId) {
+                    results.errors.push(`Row ${i + 1}: Missing department or ERP role record.`);
+                    continue;
+                }
+
+                // If tech role is missing, we must find a default because Employee.roleId is required
+                let finalTechRoleId = techRoleId;
+                if (!finalTechRoleId) {
+                    const anyRole = await prisma.role.findFirst();
+                    if (!anyRole) {
+                        results.errors.push(`Row ${i + 1}: No technical roles exist in DB to assign.`);
+                        continue;
+                    }
+                    finalTechRoleId = anyRole.id;
+                }
+
+                // Rate: from 0 to 1, multiply by 100
+                let rate = 100;
+                if (typeof rateRaw === 'number') {
+                    rate = Math.round(rateRaw * 100);
+                }
+
+                await prisma.employee.create({
+                    data: {
+                        fullName: fullName,
+                        departmentId: deptId,
+                        erpRoleId: erpRoleId,
+                        roleId: finalTechRoleId,
+                        gradeId: defaultGrade.id,
+                        rate: rate
+                    }
+                });
+                results.employeesCreated++;
+            }
+        }
+
+        res.json({ message: 'Import completed', results });
+    } catch (error: any) {
+        console.error('Import error:', error);
+        res.status(500).json({ error: error.message || 'Import failed' });
+    }
+});
+
+// Helper to parse dates like 01.01.2026
+const parseExcelDate = (val: any): Date | null => {
+    if (!val) return null;
+    if (val instanceof Date) return val;
+    if (typeof val === 'number') {
+        // Excel numeric date
+        return new Date((val - 25569) * 86400 * 1000);
+    }
+    if (typeof val === 'string') {
+        const parts = val.split('.');
+        if (parts.length === 3) {
+            return new Date(parseInt(parts[2]), parseInt(parts[1]) - 1, parseInt(parts[0]));
+        }
+        const d = new Date(val);
+        return isNaN(d.getTime()) ? null : d;
+    }
+    return null;
+};
+
+// Helper to map complexity text to number
+const mapComplexity = (text: any): number => {
+    const s = String(text || '').trim().toLowerCase();
+    if (s.includes('понят')) return 1;
+    if (s.includes('сложн')) return 2;
+    if (s.includes('комплекс')) return 3;
+    if (s.includes('хаотич')) return 4;
+    return 1;
+};
+
+// Map column letters to indices (0-indexed)
+// A=0, B=1, C=2, D=3, E=4, F=5, G=6, H=7, I=8, J=9, K=10, L=11, M=12, N=13, O=14, P=15, Q=16...
+const col = (letter: string): number => {
+    let column = 0;
+    for (let i = 0; i < letter.length; i++) {
+        column += (letter.charCodeAt(i) - 64) * Math.pow(26, letter.length - i - 1);
+    }
+    return column - 1;
+};
+
+router.post('/import-wbs/:projectId', authMiddleware, upload.single('file'), async (req: AuthRequest, res: Response) => {
+    try {
+        const { projectId } = req.params;
+        if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
+
+        const workbook = XLSX.read(req.file.buffer, { type: 'buffer', cellDates: true });
+        const sheetName = "Оценка ТРЗ";
+        const worksheet = workbook.Sheets[sheetName];
+        if (!worksheet) return res.status(400).json({ error: `Sheet "${sheetName}" not found` });
+
+        const data = XLSX.utils.sheet_to_json(worksheet, { header: 1, defval: null }) as any[][];
+        if (data.length < 6) return res.status(400).json({ error: 'Sheet is too short' });
+
+        console.log(`WBS Import: Starting import for project ${projectId}, total rows: ${data.length}`);
+
+        // Helper for normalizing names (for participant matching)
+        const normalizeName = (name: string): string => {
+            return name.toLowerCase().replace(/\s+/g, ' ').trim();
+        };
+
+        // Gantt chart columns: LW (Jan 2025) to NF (varies)
+        // LW = col 334 (0-indexed), each column = 1 month
+        const GANTT_START_COL = col('LW'); // January 2025
+        const GANTT_END_COL = col('NF');   // End of Gantt
+        const GANTT_START_YEAR = 2025;
+        const GANTT_START_MONTH = 0; // January (0-indexed)
+
+        // Function to get dates from Gantt chart
+        const getDatesFromGantt = (row: any[]): { startDate: Date | null, endDate: Date | null } => {
+            let firstMonthIdx: number | null = null;
+            let lastMonthIdx: number | null = null;
+
+            for (let colIdx = GANTT_START_COL; colIdx <= GANTT_END_COL && colIdx < row.length; colIdx++) {
+                const cellVal = row[colIdx];
+                // Check if cell has value 1 (or truthy number)
+                if (cellVal === 1 || cellVal === '1' || (typeof cellVal === 'number' && cellVal > 0)) {
+                    const monthOffset = colIdx - GANTT_START_COL;
+                    if (firstMonthIdx === null) firstMonthIdx = monthOffset;
+                    lastMonthIdx = monthOffset;
+                }
+            }
+
+            if (firstMonthIdx === null) return { startDate: null, endDate: null };
+
+            // Calculate actual dates
+            const startYear = GANTT_START_YEAR + Math.floor((GANTT_START_MONTH + firstMonthIdx) / 12);
+            const startMonth = (GANTT_START_MONTH + firstMonthIdx) % 12;
+            const startDate = new Date(startYear, startMonth, 1);
+
+            const endYear = GANTT_START_YEAR + Math.floor((GANTT_START_MONTH + lastMonthIdx!) / 12);
+            const endMonth = (GANTT_START_MONTH + lastMonthIdx!) % 12;
+            // Last day of the month
+            const endDate = new Date(endYear, endMonth + 1, 0);
+
+            return { startDate, endDate };
+        };
+
+        // 5. Participants mapping (Row 5 - index 4)
+        const headerRow = data[4]; // Row 5
+        const participantMap = new Map<string, number>(); // fullName -> colIndex
+        const allEmployees = await prisma.employee.findMany();
+
+        for (let i = 0; i < headerRow.length; i++) {
+            const cellVal = String(headerRow[i] || '').trim();
+            if (!cellVal) continue;
+            const normalizedCell = normalizeName(cellVal);
+            const emp = allEmployees.find(e => normalizeName(e.fullName) === normalizedCell);
+            if (emp) {
+                participantMap.set(emp.fullName, i);
+            }
+        }
+        console.log(`WBS Import: Found ${participantMap.size} participants in header row`);
+
+        // Cache roles
+        const roles = await prisma.role.findMany();
+        console.log(`WBS Import: Available roles in DB: ${roles.map(r => r.name).join(', ')}`);
+        const roleByName = (name: string) => roles.find(r => r.name === name);
+
+        // Define role to column mappings
+        const roleMappings = [
+            { name: 'Аналитик расчеты', cols: ['AP'] },
+            { name: 'Аналитик расчеты 2.0', cols: ['BI'] },
+            { name: 'Аналитик', cols: ['CE'] },
+            { name: 'Модельер', cols: ['DB'] },
+            { name: 'Архитектор', cols: ['DL'] },
+            { name: 'Бэкенд Py', cols: ['EE'] },
+            { name: 'Фуллстек', cols: ['EU'] },
+            { name: 'Бэкенд C#', cols: ['FL'] },
+            { name: 'Фронтенд', cols: ['FM', 'FN', 'FQ'] },
+            { name: 'UI/UX', cols: ['FO'] },
+            { name: 'Проектировщик', cols: ['HS'] },
+            { name: 'Диспетчер', cols: ['IM'] },
+            { name: 'Аналитик по режимам', cols: ['JP'] },
+            { name: 'Специалист по расчетам РЗА', cols: ['KI'] },
+            { name: 'Главный инженер проекта', cols: ['LM'] },
+        ];
+
+        const getVal = (row: any[], c: string) => parseFloat(row[col(c)]) || 0;
+
+        const results = {
+            stages: 0,
+            stagesReused: 0,
+            epics: 0,
+            epicsReused: 0,
+            tasks: 0,
+            rolesAssigned: 0,
+            projectRolesCreated: 0,
+            missingRoles: [] as string[],
+            rowsProcessed: 0
+        };
+        const stageMap = new Map<string, string>(); // name -> id
+        const epicMap = new Map<string, string>();  // name -> id
+        const taskNameCounts = new Map<string, number>();
+
+        // Pre-load existing stages and epics for this project
+        const existingStages = await prisma.stage.findMany({ where: { projectId } });
+        const existingEpics = await prisma.epic.findMany({ where: { projectId } });
+
+        for (const stage of existingStages) {
+            stageMap.set(stage.name, stage.id);
+        }
+        for (const epic of existingEpics) {
+            epicMap.set(epic.name, epic.id);
+        }
+        console.log(`WBS Import: Pre-loaded ${existingStages.length} stages, ${existingEpics.length} epics`);
+
+        const loggedMissingRoles = new Set<string>();
+
+        // Start from row 6 (index 5), continue until STOP in column A
+        for (let i = 5; i < data.length; i++) {
+            const row = data[i];
+            if (!row) continue;
+
+            // Check for STOP condition in column A
+            const colAValue = String(row[col('A')] || '').trim().toUpperCase();
+            if (colAValue === 'STOP') {
+                console.log(`WBS Import: Encountered STOP at row ${i + 1}, stopping import`);
+                break;
+            }
+
+            results.rowsProcessed++;
+
+            // 2. Metadata (Stage, Epic)
+            let stageName = String(row[col('C')] || '').trim();
+            if (!stageName) stageName = 'этап без названия';
+
+            let epicName = row[col('D')] ? String(row[col('D')]).trim() : null;
+
+            // Create/reuse stage
+            if (!stageMap.has(stageName)) {
+                try {
+                    const stage = await prisma.stage.create({
+                        data: {
+                            projectId,
+                            name: stageName,
+                            startDate: parseExcelDate(row[col('L')]),
+                            endDate: parseExcelDate(row[col('O')])
+                        }
+                    });
+                    stageMap.set(stageName, stage.id);
+                    results.stages++;
+                    console.log(`WBS Import: Created stage "${stageName}" with id ${stage.id}`);
+                } catch (stageError: any) {
+                    console.error(`WBS Import: Failed to create stage "${stageName}":`, stageError.message);
+                    // Fallback: set to empty so we don't try again
+                    stageMap.set(stageName, '');
+                }
+            } else {
+                results.stagesReused++;
+            }
+
+            const currentStageId = stageMap.get(stageName) || null;
+            if (!currentStageId && i === 5) {
+                console.log(`WBS Import: First row stageName="${stageName}", stageId is null`);
+            }
+
+            // Create/reuse epic
+            if (epicName && !epicMap.has(epicName)) {
+                try {
+                    const epic = await prisma.epic.create({
+                        data: { projectId, name: epicName }
+                    });
+                    epicMap.set(epicName, epic.id);
+                    results.epics++;
+                } catch (epicError: any) {
+                    console.error(`WBS Import: Failed to create epic "${epicName}":`, epicError.message);
+                }
+            } else if (epicName) {
+                results.epicsReused++;
+            }
+
+            // 3. Task name
+            let taskName = String(row[col('E')] || '').trim();
+            if (!taskName) {
+                taskName = `unknown (строка ${i + 1})`;
+            } else {
+                const count = taskNameCounts.get(taskName) || 0;
+                taskNameCounts.set(taskName, count + 1);
+                if (count > 0) {
+                    taskName = `${taskName} (строка ${i + 1})`;
+                }
+            }
+
+            // Get dates from Gantt chart
+            const ganttDates = getDatesFromGantt(row);
+
+            // Task start date: from Gantt or default to now
+            const taskStartDate = ganttDates.startDate || new Date();
+
+            // Task release/end date: column M, or from Gantt, or default
+            let taskReleaseDate = parseExcelDate(row[col('M')]);
+            if (!taskReleaseDate && ganttDates.endDate) {
+                taskReleaseDate = ganttDates.endDate;
+            }
+            if (!taskReleaseDate) {
+                taskReleaseDate = new Date();
+            }
+
+            // Create task
+            let task;
+            const taskStageId = stageMap.get(stageName) || null;
+            const taskEpicId = epicName ? epicMap.get(epicName) || null : null;
+
+            try {
+                task = await prisma.task.create({
+                    data: {
+                        projectId,
+                        stageId: taskStageId || undefined,
+                        epicId: taskEpicId || undefined,
+                        subProject: String(row[col('B')] || '').trim(),
+                        result: taskName,
+                        workVolume: String(row[col('F')] || '').trim(),
+                        value: String(row[col('I')] || '').trim(),
+                        complexityGlobal: mapComplexity(row[col('K')]),
+                        releaseDate: taskReleaseDate,
+                        plannedAcceptanceDate: parseExcelDate(row[col('N')]),
+                        sdNumber: String(row[col('Q')] || '').trim(),
+                        startDate: taskStartDate,
+                    }
+                });
+                results.tasks++;
+            } catch (taskError: any) {
+                console.error(`WBS Import: Failed to create task at row ${i + 1}:`, taskError.message);
+                continue;
+            }
+
+            // 4. Role Estimates
+            const estimates: { roleId: string, hours: number }[] = [];
+
+            for (const m of roleMappings) {
+                const roleObj = roleByName(m.name);
+                if (!roleObj) {
+                    if (!loggedMissingRoles.has(m.name)) {
+                        console.warn(`WBS Import: Role not found in DB: "${m.name}"`);
+                        results.missingRoles.push(m.name);
+                        loggedMissingRoles.add(m.name);
+                    }
+                    continue;
+                }
+
+                let days = 0;
+                for (const c of m.cols) {
+                    const val = getVal(row, c);
+                    days += val;
+                }
+                // Convert days to hours (8 hours per day)
+                const hours = days * 8;
+
+                if (hours > 0) {
+                    estimates.push({ roleId: roleObj.id, hours: Math.round(hours) });
+                }
+            }
+
+            // CICD and QA complex logic
+            const GI = getVal(row, 'GI'); const GN = getVal(row, 'GN');
+            const GJ = getVal(row, 'GJ'); const GK = getVal(row, 'GK');
+            const GL = getVal(row, 'GL'); const GM = getVal(row, 'GM');
+            const sumG = GJ + GK + GL + GM;
+
+            if (sumG > 0) {
+                const cicdRole = roleByName('CICD');
+                if (cicdRole) {
+                    const cicdDays = ((GJ + GK) / sumG) * (GI + GN) + (GJ + GK);
+                    const cicdHours = cicdDays * 8;
+                    if (cicdHours > 0) estimates.push({ roleId: cicdRole.id, hours: Math.round(cicdHours) });
+                } else if (!loggedMissingRoles.has('CICD')) {
+                    console.warn(`WBS Import: Role not found in DB: "CICD"`);
+                    results.missingRoles.push('CICD');
+                    loggedMissingRoles.add('CICD');
+                }
+
+                const qaRole = roleByName('QA');
+                if (qaRole) {
+                    const qaDays = ((GL + GM) / sumG) * (GI + GN) + (GL + GM);
+                    const qaHours = qaDays * 8;
+                    if (qaHours > 0) estimates.push({ roleId: qaRole.id, hours: Math.round(qaHours) });
+                } else if (!loggedMissingRoles.has('QA')) {
+                    console.warn(`WBS Import: Role not found in DB: "QA"`);
+                    results.missingRoles.push('QA');
+                    loggedMissingRoles.add('QA');
+                }
+            }
+
+            // Create role estimates and assignments
+            for (const est of estimates) {
+                try {
+                    await prisma.taskRoleEstimate.create({
+                        data: {
+                            taskId: task.id,
+                            roleId: est.roleId,
+                            hoursEstimate: est.hours
+                        }
+                    });
+                    results.rolesAssigned++;
+                } catch (estError: any) {
+                    console.error(`WBS Import: Failed to create role estimate:`, estError.message);
+                }
+
+                // 5. Assignments
+                const potentialEmps = allEmployees.filter(e => e.roleId === est.roleId && participantMap.has(e.fullName));
+                if (potentialEmps.length > 0) {
+                    const empVals = potentialEmps.map(e => ({
+                        emp: e,
+                        val: parseFloat(row[participantMap.get(e.fullName)!]) || 0
+                    }));
+                    const totalVal = empVals.reduce((sum, ev) => sum + ev.val, 0);
+
+                    if (totalVal > 0) {
+                        for (const ev of empVals) {
+                            const percent = Math.round((ev.val / totalVal) * 100);
+                            if (percent > 0) {
+                                try {
+                                    await prisma.taskAssignment.create({
+                                        data: {
+                                            taskId: task.id,
+                                            employeeId: ev.emp.id,
+                                            roleId: est.roleId,
+                                            percentage: percent
+                                        }
+                                    });
+                                } catch (assignError: any) {
+                                    console.error(`WBS Import: Failed to create assignment:`, assignError.message);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Ensure project has these roles
+            for (const est of estimates) {
+                try {
+                    const pr = await prisma.projectRole.upsert({
+                        where: { projectId_roleId: { projectId, roleId: est.roleId } },
+                        update: {},
+                        create: { projectId, roleId: est.roleId }
+                    });
+                    if (pr) results.projectRolesCreated++;
+                } catch (prError: any) {
+                    console.error(`WBS Import: Failed to upsert projectRole:`, prError.message);
+                }
+            }
+        }
+
+        // Log final summary
+        console.log(`WBS Import completed for project ${projectId}:`);
+        console.log(`  - Rows processed: ${results.rowsProcessed}`);
+        console.log(`  - Stages created: ${results.stages}, reused: ${results.stagesReused}`);
+        console.log(`  - Epics created: ${results.epics}, reused: ${results.epicsReused}`);
+        console.log(`  - Tasks created: ${results.tasks}`);
+        console.log(`  - Role estimates: ${results.rolesAssigned}`);
+        console.log(`  - Project roles: ${results.projectRolesCreated}`);
+        if (results.missingRoles.length > 0) {
+            console.log(`  - Missing roles: ${results.missingRoles.join(', ')}`);
+        }
+        res.json({ message: 'WBS Import completed', results });
+    } catch (error: any) {
+        console.error('WBS Import error:', error);
+        res.status(500).json({ error: error.message || 'Import failed' });
+    }
+});
+
+export default router;

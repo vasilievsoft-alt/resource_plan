@@ -3,7 +3,7 @@ import React, { useState, useMemo } from 'react';
 import { useData } from '../context/DataContext';
 import { startOfMonth, endOfMonth, eachMonthOfInterval, addMonths, format, differenceInCalendarDays, parseISO } from 'date-fns';
 import { ru } from 'date-fns/locale';
-import { Plus, ChevronDown, ChevronRight, Loader, Info, Link2, AlertTriangle } from 'lucide-react';
+import { Plus, ChevronDown, ChevronRight, Loader, Info, Link2, AlertTriangle, Trash2 } from 'lucide-react';
 import { allocationsApi } from '../api/client';
 
 const Departments = () => {
@@ -11,12 +11,13 @@ const Departments = () => {
     const [selectedDeptId, setSelectedDeptId] = useState(departments[0]?.id);
     const [expandedEmployees, setExpandedEmployees] = useState({});
     const [isUpdating, setIsUpdating] = useState(false);
+    const [planningHorizon, setPlanningHorizon] = useState(6); // 3, 6, 12, 24
 
-    // Date Range (Current Month + 5 Future Months)
+    // Date Range
     const months = useMemo(() => eachMonthOfInterval({
         start: startOfMonth(new Date()),
-        end: endOfMonth(addMonths(new Date(), 5))
-    }), []);
+        end: endOfMonth(addMonths(new Date(), planningHorizon - 1))
+    }), [planningHorizon]);
 
     // Loading state
     if (isLoading) {
@@ -154,9 +155,6 @@ const Departments = () => {
         await handleHourChange(empId, projectId, now, 0);
     };
 
-    // Utility to get unique projects for employee:
-    // 1. From task assignments (auto-appear)
-    // 2. From existing allocations
     const getEmployeeProjects = (emp) => {
         const projectIds = new Set();
 
@@ -175,8 +173,98 @@ const Departments = () => {
 
         return Array.from(projectIds).map(pid => {
             const proj = projects.find(p => p.id === pid);
-            return { id: pid, name: proj?.name || 'Unknown Project' };
+            // Check if this project comes from WBS tasks
+            const hasWbsTasks = tasks.some(t => t.projectId === pid && t.assignments?.some(a => a.employeeId === emp.id));
+            return {
+                id: pid,
+                name: proj?.name || 'Unknown Project',
+                isWbs: hasWbsTasks
+            };
         });
+    };
+
+    const handleDeleteProject = async (empId, projectId, isWbs) => {
+        if (isWbs) {
+            alert('Невозможно удалить проект, так как у сотрудника есть назначенные задачи в WBS. Удалите задачи сотрудника из WBS проекта перед удалением.');
+            return;
+        }
+
+        if (!confirm('Удалить проект у сотрудника? Это очистит все ручные аллокации (часы) для этого проекта.')) return;
+
+        setIsUpdating(true);
+        try {
+            // Effectively remove allocations by setting them to 0 or deleting them via API if supported.
+            // Since we don't have a bulk delete, we might need to iterate or add a specific endpoint.
+            // For now, let's assuming we just want to remove the visual association.
+            // Visual association comes from `allocations` or `assignments`. 
+            // Since `isWbs` is false, it's only in `allocations`.
+            // We need to find all allocations for this emp/project and delete them.
+
+            // NOTE: Ideally we would have allocationsApi.deleteByProject(empId, projectId)
+            // But we only have upsert/delete single id.
+            // Let's assume for now we clear current visible months or just rely on backend to clean up?
+            // "удалить можно только в том случае если в ВБС проекта нет задач на этого сотрудника" imply we just remove the entry.
+            // If we assume `allocations` are the only thing keeping it there map-wise (aside from WBS), we need to wipe them.
+
+            // Just for the current view's purpose, if we assume the user wants to remove the line.
+            // We will fetch all allocations for this user/project and delete them.
+
+            const emp = employees.find(e => e.id === empId);
+            if (emp && emp.allocations) {
+                const toDelete = emp.allocations.filter(a => a.projectId === projectId);
+                await Promise.all(toDelete.map(a => allocationsApi.delete(a.id)));
+                await loadEmployees();
+            }
+
+        } catch (err) {
+            console.error(err);
+            alert('Ошибка при удалении проекта');
+        } finally {
+            setIsUpdating(false);
+        }
+    };
+
+    // Subcomponent for input to handle local state
+    const HourInput = ({ initialValue, onSave }) => {
+        const [value, setValue] = useState(initialValue);
+
+        useEffect(() => {
+            setValue(initialValue);
+        }, [initialValue]);
+
+        const handleBlur = () => {
+            if (value !== initialValue) {
+                onSave(value);
+            }
+        };
+
+        const handleKeyDown = (e) => {
+            if (e.key === 'Enter') {
+                e.currentTarget.blur();
+            }
+        };
+
+        return (
+            <input
+                type="number"
+                min="0" max="300"
+                className="input-subtle"
+                style={{
+                    width: '60px',
+                    textAlign: 'center',
+                    background: 'rgba(255,255,255,0.05)',
+                    border: '1px solid transparent',
+                    borderRadius: '4px',
+                    color: value > 0 ? 'var(--text-primary)' : 'var(--text-secondary)'
+                }}
+                value={value}
+                onFocus={(e) => e.target.style.borderColor = 'var(--accent-primary)'}
+                onBlur={handleBlur}
+                onClick={(e) => e.stopPropagation()}
+                onChange={(e) => setValue(e.target.value)}
+                onKeyDown={handleKeyDown}
+            />
+        );
     };
 
     // --- Render ---
@@ -193,6 +281,22 @@ const Departments = () => {
                         >
                             {departments.map(d => <option key={d.id} value={d.id}>{d.name}</option>)}
                         </select>
+
+                        {/* Planning Horizon Selector */}
+                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginLeft: '1rem', background: 'var(--bg-secondary)', padding: '0.25rem 0.5rem', borderRadius: '6px' }}>
+                            <span style={{ fontSize: '0.9rem', color: 'var(--text-secondary)' }}>Горизонт:</span>
+                            <select
+                                value={planningHorizon}
+                                onChange={e => setPlanningHorizon(Number(e.target.value))}
+                                style={{ background: 'transparent', border: 'none', fontWeight: 'bold', cursor: 'pointer' }}
+                            >
+                                <option value={3}>3 мес</option>
+                                <option value={6}>6 мес</option>
+                                <option value={12}>12 мес</option>
+                                <option value={24}>24 мес</option>
+                            </select>
+                        </div>
+
                         {isUpdating && (
                             <span style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: 'var(--text-secondary)' }}>
                                 <Loader size={16} className="spin" />
@@ -285,7 +389,26 @@ const Departments = () => {
                                             {empProjects.map(proj => (
                                                 <tr key={proj.id} style={{ background: 'var(--bg-secondary)' }}>
                                                     <td style={{ padding: '0.5rem 1rem 0.5rem 2rem', fontSize: '0.9rem', position: 'sticky', left: 0, background: 'var(--bg-secondary)', zIndex: 5 }}>
-                                                        {proj.name}
+                                                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                                                            <span>{proj.name}</span>
+                                                            <button
+                                                                onClick={(e) => {
+                                                                    e.stopPropagation();
+                                                                    handleDeleteProject(emp.id, proj.id, proj.isWbs);
+                                                                }}
+                                                                title={proj.isWbs ? "Нельзя удалить проект с активными задачами" : "Удалить проект у сотрудника"}
+                                                                style={{
+                                                                    background: 'none',
+                                                                    border: 'none',
+                                                                    cursor: 'pointer',
+                                                                    opacity: 0.5,
+                                                                    display: 'flex',
+                                                                    color: proj.isWbs ? 'var(--text-disabled)' : 'var(--danger)'
+                                                                }}
+                                                            >
+                                                                <Trash2 size={14} />
+                                                            </button>
+                                                        </div>
                                                     </td>
                                                     {months.map((m, idx) => {
                                                         const allocs = getAllocatedHours(emp, m);
@@ -302,31 +425,9 @@ const Departments = () => {
                                                                         </span>
                                                                     )}
                                                                     {/* Allocated hours input */}
-                                                                    <input
-                                                                        type="number"
-                                                                        min="0" max="300"
-                                                                        className="input-subtle"
-                                                                        style={{
-                                                                            width: '60px',
-                                                                            textAlign: 'center',
-                                                                            background: 'rgba(255,255,255,0.05)',
-                                                                            border: '1px solid transparent',
-                                                                            borderRadius: '4px',
-                                                                            color: val > 0 ? 'var(--text-primary)' : 'var(--text-secondary)'
-                                                                        }}
-                                                                        value={val}
-                                                                        onFocus={(e) => e.target.style.borderColor = 'var(--accent-primary)'}
-                                                                        onBlur={(e) => {
-                                                                            e.target.style.borderColor = 'transparent';
-                                                                            handleHourChange(emp.id, proj.id, m, e.target.value);
-                                                                        }}
-                                                                        onClick={(e) => e.stopPropagation()}
-                                                                        onChange={() => { }}
-                                                                        onKeyDown={(e) => {
-                                                                            if (e.key === 'Enter') {
-                                                                                e.currentTarget.blur();
-                                                                            }
-                                                                        }}
+                                                                    <HourInput
+                                                                        initialValue={val}
+                                                                        onSave={(newValue) => handleHourChange(emp.id, proj.id, m, newValue)}
                                                                     />
                                                                 </div>
                                                             </td>

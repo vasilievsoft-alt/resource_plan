@@ -29,7 +29,7 @@ const RoleSection = ({ roleId, roleName, color, isExpanded, onHeaderClick, effor
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
                             <label style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>Сложность</label>
                             <select style={{ width: '100%' }} value={complexity} onChange={e => onComplexityChange(e.target.value)}>
-                                {[1, 2, 3].map(v => <option key={v} value={v}>{v}</option>)}
+                                {[1, 2, 3, 4].map(v => <option key={v} value={v}>{v}</option>)}
                             </select>
                         </div>
                         <div style={{ display: 'flex', flexDirection: 'column', gap: '0.25rem' }}>
@@ -141,7 +141,11 @@ const WBS = () => {
         },
         priority: 5,
         status: 0,
-        assignments: [] // [{ employeeId, roleId, percentage }]
+        assignments: [], // [{ employeeId, roleId, percentage }]
+        workVolume: '',
+        subProject: '',
+        plannedAcceptanceDate: '',
+        sdNumber: ''
     }), [selectedProjectId, projectStages]);
 
     const [formData, setFormData] = useState(initialFormState);
@@ -221,7 +225,11 @@ const WBS = () => {
                 employeeId: a.employeeId,
                 roleId: a.roleId,
                 percentage: a.percentage
-            })) : undefined
+            })) : undefined,
+            workVolume: data.workVolume || null,
+            subProject: data.subProject || null,
+            plannedAcceptanceDate: data.plannedAcceptanceDate || null,
+            sdNumber: data.sdNumber || null,
         };
     };
 
@@ -268,7 +276,11 @@ const WBS = () => {
             },
             priority: apiTask.priority || 5,
             status: apiTask.statusPercent || 0,
-            assignments
+            assignments,
+            workVolume: apiTask.workVolume || '',
+            subProject: apiTask.subProject || '',
+            plannedAcceptanceDate: formatDate(apiTask.plannedAcceptanceDate),
+            sdNumber: apiTask.sdNumber || ''
         };
     };
 
@@ -459,7 +471,7 @@ const WBS = () => {
                             <div>
                                 <label style={{ display: 'block', marginBottom: '0.5rem', color: 'var(--accent-warning)', fontWeight: 'bold' }}>Сложность</label>
                                 <select style={{ width: '100%', border: '2px solid var(--accent-warning)' }} value={formData.complexity} onChange={e => setFormData({ ...formData, complexity: Number(e.target.value) })}>
-                                    {[1, 2, 3].map(v => <option key={v} value={v}>{v}</option>)}
+                                    {[1, 2, 3, 4].map(v => <option key={v} value={v}>{v}</option>)}
                                 </select>
                             </div>
                             <div>
@@ -478,6 +490,22 @@ const WBS = () => {
                         <div>
                             <label style={{ display: 'block', marginBottom: '0.5rem' }}>Дата релиза</label>
                             <input type="date" style={{ width: '100%' }} value={formData.dates.release} onChange={e => setFormData({ ...formData, dates: { ...formData.dates, release: e.target.value } })} />
+                        </div>
+                        <div>
+                            <label style={{ display: 'block', marginBottom: '0.5rem' }}>Срок приемки (план)</label>
+                            <input type="date" style={{ width: '100%' }} value={formData.plannedAcceptanceDate} onChange={e => setFormData({ ...formData, plannedAcceptanceDate: e.target.value })} />
+                        </div>
+                        <div>
+                            <label style={{ display: 'block', marginBottom: '0.5rem' }}>Система-подпроект</label>
+                            <input type="text" style={{ width: '100%' }} value={formData.subProject} onChange={e => setFormData({ ...formData, subProject: e.target.value })} placeholder="Введите систему или подпроект" />
+                        </div>
+                        <div>
+                            <label style={{ display: 'block', marginBottom: '0.5rem' }}>Номер СД</label>
+                            <input type="text" style={{ width: '100%' }} value={formData.sdNumber} onChange={e => setFormData({ ...formData, sdNumber: e.target.value })} placeholder="Введите номер СД" />
+                        </div>
+                        <div style={{ gridColumn: 'span 2' }}>
+                            <label style={{ display: 'block', marginBottom: '0.5rem' }}>Объем работ</label>
+                            <textarea style={{ width: '100%', height: '60px', padding: '0.5rem' }} value={formData.workVolume} onChange={e => setFormData({ ...formData, workVolume: e.target.value })} placeholder="Описание объема работ..." />
                         </div>
                     </div>
 
@@ -528,14 +556,15 @@ const WBS = () => {
                         <thead style={{ position: 'sticky', top: 0, zIndex: 10 }}>
                             <tr>
                                 <th>Этап</th>
+                                <th>SD</th>
+                                <th>Система</th>
                                 <th>Эпик</th>
                                 <th style={{ minWidth: '200px' }}>Результат / Задача</th>
-                                <th>УТП</th>
                                 <th>Сложн.</th>
                                 <th>Статус</th>
                                 <th>Total (ч)</th>
-                                <th>Исп.</th>
-                                <th>Ссылка</th>
+                                <th>Стоимость (₽)</th>
+                                <th>Приемка</th>
                                 <th></th>
                             </tr>
                         </thead>
@@ -548,11 +577,17 @@ const WBS = () => {
                                 return (
                                     <tr key={task.id}>
                                         <td><span className="badge badge-purple">{stageName}</span></td>
+                                        <td><span style={{ fontSize: '0.75rem', fontWeight: 'bold' }}>{task.sdNumber || '-'}</span></td>
+                                        <td title={task.subProject}><span style={{ fontSize: '0.75rem' }}>{task.subProject || '-'}</span></td>
                                         <td><span style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>{getEpicName(task.epicId)}</span></td>
-                                        <td style={{ fontWeight: '600', fontSize: '0.9rem' }}>{task.result}</td>
-                                        <td style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>{task.value || '-'}</td>
+                                        <td style={{ fontWeight: '600', fontSize: '0.9rem' }}>
+                                            <div style={{ display: 'flex', flexDirection: 'column' }}>
+                                                <span>{task.result}</span>
+                                                {task.workVolume && <small style={{ fontWeight: 'normal', color: 'var(--text-secondary)', marginTop: '0.25rem' }}>{task.workVolume}</small>}
+                                            </div>
+                                        </td>
                                         <td style={{ textAlign: 'center' }}>
-                                            <span className={`badge ${task.complexityGlobal === 3 ? 'badge-red' : task.complexityGlobal === 2 ? 'badge-yellow' : 'badge-green'}`} style={{ fontSize: '0.8rem' }}>
+                                            <span className={`badge ${task.complexityGlobal >= 3 ? 'badge-red' : task.complexityGlobal === 2 ? 'badge-yellow' : 'badge-green'}`} style={{ fontSize: '0.8rem' }}>
                                                 {task.complexityGlobal}
                                             </span>
                                         </td>
@@ -562,14 +597,8 @@ const WBS = () => {
                                             </div>
                                         </td>
                                         <td><strong>{totalHours}</strong></td>
-                                        <td>{assignedCount > 0 ? <span className="badge badge-blue">{assignedCount} чел.</span> : '-'}</td>
-                                        <td>
-                                            {task.externalLink ? (
-                                                <a href={task.externalLink} target="_blank" rel="noopener noreferrer" title={task.externalLink}>
-                                                    <ExternalLink size={16} />
-                                                </a>
-                                            ) : '-'}
-                                        </td>
+                                        <td style={{ color: 'var(--accent-warning)', fontWeight: 'bold' }}>{(task.estimatedCost || 0).toLocaleString()} ₽</td>
+                                        <td style={{ fontSize: '0.75rem' }}>{task.plannedAcceptanceDate ? new Date(task.plannedAcceptanceDate).toLocaleDateString() : '-'}</td>
                                         <td>
                                             <div style={{ display: 'flex', gap: '0.25rem' }}>
                                                 <button className="btn btn-secondary" style={{ padding: '0.25rem' }} onClick={() => startEdit(task)}>

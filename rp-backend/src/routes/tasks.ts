@@ -128,12 +128,14 @@ router.put('/:id', authMiddleware, async (req: AuthRequest, res: Response) => {
             roleDetails, assignments, workVolume, subProject, plannedAcceptanceDate, sdNumber
         } = req.body;
 
+        console.log(`Task Update ${req.params.id}: Received stageId=${stageId}, epicId=${epicId}`);
+
         // Update task
         const task = await prisma.task.update({
             where: { id: req.params.id },
             data: {
-                epicId: epicId !== undefined ? (epicId || null) : undefined,
-                stageId: stageId !== undefined ? (stageId || null) : undefined,
+                epicId: epicId !== undefined ? (epicId ? epicId : null) : undefined,
+                stageId: stageId !== undefined ? (stageId ? stageId : null) : undefined,
                 system,
                 result,
                 value,

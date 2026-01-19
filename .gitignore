@@ -59,3 +59,7 @@ desktop.ini
 *.njsproj
 *.sln
 *.sw?
+backlog.md
+.gitignore
+test_wbs_import_fix.md
+fix_wbs_import_stages.md

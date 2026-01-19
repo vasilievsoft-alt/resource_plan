@@ -1,14 +1,16 @@
 import React, { useState } from 'react';
 import { useData } from '../context/DataContext';
-import { Plus, Edit2, Trash2, ChevronDown, ChevronUp, Upload, FileDown, CheckCircle, AlertCircle, Loader2, Shield } from 'lucide-react';
-import { adminApi } from '../api/client';
+import { Plus, Edit2, Trash2, ChevronDown, ChevronUp, Upload, FileDown, CheckCircle, AlertCircle, Loader2, Shield, FileOutput } from 'lucide-react';
+import { adminApi, projectsApi } from '../api/client';
+import { exportProjectToXlsx } from '../utils/exportUtils';
 
 const Projects = () => {
-    const { projects, addProject, updateProject, deleteProject, roles, reloadProject } = useData();
+    const { projects, addProject, updateProject, deleteProject, roles, erpRoles, employees, reloadProject } = useData();
     const [isEditing, setIsEditing] = useState(false);
     const [currentProject, setCurrentProject] = useState(null);
     const [expandedProject, setExpandedProject] = useState(null);
     const [isImporting, setIsImporting] = useState(false);
+    const [isExporting, setIsExporting] = useState(null); // stores projectId being exported
     const [importResult, setImportResult] = useState(null);
     const [importError, setImportError] = useState(null);
 
@@ -27,6 +29,7 @@ const Projects = () => {
             name: project.name,
             contractCode: project.contractCode,
             stages: project.stages?.length > 0 ? project.stages.map(s => ({
+                id: s.id,
                 name: s.name,
                 erpName: s.erpName || '',
                 startDate: s.startDate ? s.startDate.split('T')[0] : '',
@@ -51,6 +54,7 @@ const Projects = () => {
             name: formData.name,
             contractCode: formData.contractCode,
             stages: filteredStages.map(s => ({
+                id: s.id,
                 name: s.name,
                 erpName: s.erpName || null,
                 startDate: s.startDate || null,
@@ -79,6 +83,19 @@ const Projects = () => {
             } catch (err) {
                 alert('Ошибка удаления: ' + err.message);
             }
+        }
+    };
+
+    const handleExport = async (project) => {
+        try {
+            setIsExporting(project.id);
+            const fullWbs = await projectsApi.getWBS(project.id);
+            exportProjectToXlsx(project, fullWbs, erpRoles, employees);
+        } catch (err) {
+            console.error('Export failed:', err);
+            alert('Ошибка экспорта: ' + err.message);
+        } finally {
+            setIsExporting(null);
         }
     };
 
@@ -269,6 +286,7 @@ const Projects = () => {
                                                     setFormData(prev => ({
                                                         ...prev,
                                                         stages: updatedProject.stages?.length > 0 ? updatedProject.stages.map(s => ({
+                                                            id: s.id,
                                                             name: s.name,
                                                             erpName: s.erpName || '',
                                                             startDate: s.startDate ? s.startDate.split('T')[0] : '',
@@ -395,6 +413,15 @@ const Projects = () => {
                                         <div style={{ display: 'flex', gap: '0.5rem' }}>
                                             <button className="btn btn-secondary" style={{ padding: '0.25rem' }} onClick={() => startEdit(project)}>
                                                 <Edit2 size={16} />
+                                            </button>
+                                            <button
+                                                className="btn btn-secondary"
+                                                style={{ padding: '0.25rem' }}
+                                                onClick={() => handleExport(project)}
+                                                disabled={isExporting === project.id}
+                                                title="Экспорт в XLSX"
+                                            >
+                                                {isExporting === project.id ? <Loader2 size={16} className="animate-spin" /> : <FileOutput size={16} />}
                                             </button>
                                             <button className="btn btn-secondary" style={{ padding: '0.25rem', color: 'var(--danger)' }} onClick={() => handleDelete(project.id)}>
                                                 <Trash2 size={16} />

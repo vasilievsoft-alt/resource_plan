@@ -183,36 +183,56 @@ export const DataProvider = ({ children }) => {
 
     // === TASKS ===
     const addTask = async (task) => {
+        // Optimistic update (with temporary ID)
+        const tempId = `temp-${Date.now()}`;
+        const tempTask = { ...task, id: tempId, isOptimistic: true };
+        setTasks(prev => [...prev, tempTask]);
+
         if (USE_API) {
             try {
                 const newTask = await tasksApi.create(task);
-                // Reload tasks for this project to get fresh data from server
+                // Replace temp task with real one
+                setTasks(prev => prev.map(t => t.id === tempId ? newTask : t));
+                // Reload tasks for this project to get fresh data from server (associations etc)
                 await loadProjectTasks(task.projectId);
                 return newTask;
             } catch (err) {
+                // Rollback on error
+                setTasks(prev => prev.filter(t => t.id !== tempId));
                 console.error('Failed to create task:', err);
                 throw err;
             }
         } else {
             const newTask = { ...task, id: `t${Date.now()}` };
-            setTasks([...tasks, newTask]);
+            setTasks(prev => prev.map(t => t.id === tempId ? newTask : t));
             return newTask;
         }
     };
 
     const updateTask = async (updatedTask) => {
+        console.log('DataContext updateTask - Sending to API:', updatedTask);
+        console.log('DataContext updateTask - stageId:', updatedTask.stageId);
+        console.log('DataContext updateTask - epicId:', updatedTask.epicId);
+
+        // Optimistic update
+        const previousTasks = [...tasks];
+        setTasks(prev => prev.map(t => t.id === updatedTask.id ? { ...t, ...updatedTask } : t));
+
         if (USE_API) {
             try {
                 const result = await tasksApi.update(updatedTask.id, updatedTask);
-                // Reload tasks for this project to get fresh data from server
-                await loadProjectTasks(result.projectId);
+                console.log('DataContext updateTask - Received from API:', result);
+                console.log('DataContext updateTask - Received stageId:', result.stageId);
+                // Surgically update the single task with server-side data (like estimatedCost)
+                // instead of reloading everything, which causes jumps.
+                setTasks(prev => prev.map(t => t.id === result.id ? result : t));
                 return result;
             } catch (err) {
+                // Rollback on error
+                setTasks(previousTasks);
                 console.error('Failed to update task:', err);
                 throw err;
             }
-        } else {
-            setTasks(tasks.map(t => t.id === updatedTask.id ? updatedTask : t));
         }
     };
 

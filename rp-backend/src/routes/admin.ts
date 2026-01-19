@@ -216,9 +216,14 @@ router.post('/import-wbs/:projectId', authMiddleware, upload.single('file'), asy
 
         console.log(`WBS Import: Starting import for project ${projectId}, total rows: ${data.length}`);
 
-        // Helper for normalizing names (for participant matching)
+        // Helper for normalizing names (for participant and stage/epic matching)
         const normalizeName = (name: string): string => {
             return name.toLowerCase().replace(/\s+/g, ' ').trim();
+        };
+
+        // Helper for normalizing stage/epic names (preserve original case but normalize whitespace)
+        const normalizeWhitespace = (name: string): string => {
+            return name.replace(/\s+/g, ' ').trim();
         };
 
         // Gantt chart columns: LW (Jan 2025) to NF (varies)
@@ -320,10 +325,14 @@ router.post('/import-wbs/:projectId', authMiddleware, upload.single('file'), asy
         const existingEpics = await prisma.epic.findMany({ where: { projectId } });
 
         for (const stage of existingStages) {
-            stageMap.set(stage.name, stage.id);
+            const normalizedName = normalizeWhitespace(stage.name);
+            stageMap.set(normalizedName, stage.id);
+            console.log(`WBS Import: Pre-loaded stage "${stage.name}" (normalized: "${normalizedName}") with id ${stage.id}`);
         }
         for (const epic of existingEpics) {
-            epicMap.set(epic.name, epic.id);
+            const normalizedName = normalizeWhitespace(epic.name);
+            epicMap.set(normalizedName, epic.id);
+            console.log(`WBS Import: Pre-loaded epic "${epic.name}" (normalized: "${normalizedName}") with id ${epic.id}`);
         }
         console.log(`WBS Import: Pre-loaded ${existingStages.length} stages, ${existingEpics.length} epics`);
 
@@ -344,10 +353,12 @@ router.post('/import-wbs/:projectId', authMiddleware, upload.single('file'), asy
             results.rowsProcessed++;
 
             // 2. Metadata (Stage, Epic)
-            let stageName = String(row[col('C')] || '').trim();
-            if (!stageName) stageName = 'этап без названия';
+            let stageNameRaw = String(row[col('C')] || '').trim();
+            if (!stageNameRaw) stageNameRaw = 'этап без названия';
+            const stageName = normalizeWhitespace(stageNameRaw);
 
-            let epicName = row[col('D')] ? String(row[col('D')]).trim() : null;
+            let epicNameRaw = row[col('D')] ? String(row[col('D')]).trim() : null;
+            const epicName = epicNameRaw ? normalizeWhitespace(epicNameRaw) : null;
 
             // Create/reuse stage
             if (!stageMap.has(stageName)) {
@@ -362,19 +373,21 @@ router.post('/import-wbs/:projectId', authMiddleware, upload.single('file'), asy
                     });
                     stageMap.set(stageName, stage.id);
                     results.stages++;
-                    console.log(`WBS Import: Created stage "${stageName}" with id ${stage.id}`);
+                    console.log(`WBS Import Row ${i + 1}: Created stage "${stageName}" with id ${stage.id}`);
                 } catch (stageError: any) {
-                    console.error(`WBS Import: Failed to create stage "${stageName}":`, stageError.message);
-                    // Fallback: set to empty so we don't try again
-                    stageMap.set(stageName, '');
+                    console.error(`WBS Import Row ${i + 1}: Failed to create stage "${stageName}":`, stageError.message);
+                    // Fallback: set to null so we don't try again and tasks won't be linked to invalid stage
+                    stageMap.set(stageName, null as any);
                 }
             } else {
                 results.stagesReused++;
+                const existingStageId = stageMap.get(stageName);
+                console.log(`WBS Import Row ${i + 1}: Reusing stage "${stageName}" with id ${existingStageId}`);
             }
 
-            const currentStageId = stageMap.get(stageName) || null;
-            if (!currentStageId && i === 5) {
-                console.log(`WBS Import: First row stageName="${stageName}", stageId is null`);
+            const currentStageId = stageMap.get(stageName);
+            if (!currentStageId) {
+                console.warn(`WBS Import Row ${i + 1}: Stage "${stageName}" has null/undefined ID - task will not be linked to stage`);
             }
 
             // Create/reuse epic
@@ -387,6 +400,8 @@ router.post('/import-wbs/:projectId', authMiddleware, upload.single('file'), asy
                     results.epics++;
                 } catch (epicError: any) {
                     console.error(`WBS Import: Failed to create epic "${epicName}":`, epicError.message);
+                    // Fallback: set to null so we don't try again and tasks won't be linked to invalid epic
+                    epicMap.set(epicName, null as any);
                 }
             } else if (epicName) {
                 results.epicsReused++;
@@ -421,8 +436,10 @@ router.post('/import-wbs/:projectId', authMiddleware, upload.single('file'), asy
 
             // Create task
             let task;
-            const taskStageId = stageMap.get(stageName) || null;
-            const taskEpicId = epicName ? epicMap.get(epicName) || null : null;
+            const taskStageId = stageMap.get(stageName);
+            const taskEpicId = epicName ? epicMap.get(epicName) : null;
+
+            console.log(`WBS Import Row ${i + 1}: Creating task "${taskName}" with stageId=${taskStageId}, epicId=${taskEpicId}`);
 
             try {
                 task = await prisma.task.create({
@@ -442,8 +459,9 @@ router.post('/import-wbs/:projectId', authMiddleware, upload.single('file'), asy
                     }
                 });
                 results.tasks++;
+                console.log(`WBS Import Row ${i + 1}: Successfully created task with id ${task.id}, SAVED stageId=${task.stageId}, epicId=${task.epicId}`);
             } catch (taskError: any) {
-                console.error(`WBS Import: Failed to create task at row ${i + 1}:`, taskError.message);
+                console.error(`WBS Import Row ${i + 1}: Failed to create task:`, taskError.message);
                 continue;
             }
 

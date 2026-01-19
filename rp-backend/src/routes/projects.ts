@@ -58,7 +58,7 @@ router.get('/:id/wbs', async (req, res) => {
                 epic: true,
                 assignments: {
                     include: {
-                        employee: { select: { id: true, fullName: true } },
+                        employee: { select: { id: true, fullName: true, erpRole: true } },
                         role: true,
                     }
                 }
@@ -152,18 +152,40 @@ router.put('/:id', authMiddleware, async (req: AuthRequest, res: Response) => {
 
         // Update stages if provided
         if (stages && Array.isArray(stages)) {
-            // Delete existing stages
-            await prisma.stage.deleteMany({ where: { projectId: req.params.id } });
-            // Create new stages
-            await prisma.stage.createMany({
-                data: stages.map((s: any) => ({
-                    projectId: req.params.id,
-                    name: s.name,
-                    erpName: s.erpName,
-                    startDate: s.startDate ? new Date(s.startDate) : null,
-                    endDate: s.endDate ? new Date(s.endDate) : null,
-                })),
-            });
+            const currentStages = await prisma.stage.findMany({ where: { projectId: req.params.id } });
+            const currentStageIds = currentStages.map(s => s.id);
+            const inputStageIds = stages.map((s: any) => s.id).filter(Boolean);
+
+            // 1. Delete stages that are not in the input
+            const idsToDelete = currentStageIds.filter(id => !inputStageIds.includes(id));
+            if (idsToDelete.length > 0) {
+                await prisma.stage.deleteMany({ where: { id: { in: idsToDelete } } });
+            }
+
+            // 2. Update existing and create new
+            for (const s of stages) {
+                if (s.id) {
+                    await prisma.stage.update({
+                        where: { id: s.id },
+                        data: {
+                            name: s.name,
+                            erpName: s.erpName,
+                            startDate: s.startDate ? new Date(s.startDate) : null,
+                            endDate: s.endDate ? new Date(s.endDate) : null,
+                        }
+                    });
+                } else {
+                    await prisma.stage.create({
+                        data: {
+                            projectId: req.params.id,
+                            name: s.name,
+                            erpName: s.erpName,
+                            startDate: s.startDate ? new Date(s.startDate) : null,
+                            endDate: s.endDate ? new Date(s.endDate) : null,
+                        }
+                    });
+                }
+            }
         }
 
         // Update project roles if provided

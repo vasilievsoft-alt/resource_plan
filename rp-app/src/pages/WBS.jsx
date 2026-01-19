@@ -435,9 +435,9 @@ const WBS = () => {
 
         return {
             projectId: data.projectId,
-            stageId: data.stageId || null,
+            stageId: data.stageId ? data.stageId : null,
             system: data.system || null,
-            epicId: data.epicId || null,
+            epicId: data.epicId ? data.epicId : null,
             value: data.value || null,
             externalLink: data.externalLink || null,
             result: data.result,
@@ -488,9 +488,9 @@ const WBS = () => {
         return {
             id: apiTask.id,
             projectId: apiTask.projectId,
-            stageId: apiTask.stageId || '',
+            stageId: apiTask.stageId || apiTask.stage?.id || '',
             system: apiTask.system || '',
-            epicId: apiTask.epicId || '',
+            epicId: apiTask.epicId || apiTask.epic?.id || '',
             value: apiTask.value || '',
             externalLink: apiTask.externalLink || '',
             result: apiTask.result,

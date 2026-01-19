@@ -1,9 +1,9 @@
 import { Router, Response } from 'express';
-import { PrismaClient } from '@prisma/client';
+import prisma from '../db';
 import { authMiddleware, AuthRequest, requireSuperadmin } from '../middleware/auth';
 
 const router = Router();
-const prisma = new PrismaClient();
+// Prisma is imported from db.ts
 
 // GET /api/departments
 router.get('/', async (req, res) => {

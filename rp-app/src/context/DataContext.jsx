@@ -4,6 +4,8 @@ import { projectsApi, employeesApi, departmentsApi, tasksApi, analyticsApi, role
 
 const DataContext = createContext();
 const USE_API = import.meta.env.VITE_USE_API === 'true';
+console.log('DataContext: Mode =', USE_API ? 'API (Production)' : 'MOCK (Development)');
+console.log('DataContext: API_URL =', import.meta.env.VITE_API_URL || 'http://localhost:3001/api');
 
 export const useData = () => useContext(DataContext);
 

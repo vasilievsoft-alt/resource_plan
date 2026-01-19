@@ -1,8 +1,7 @@
 import { Router } from 'express';
-import { PrismaClient } from '@prisma/client';
+import prisma from '../db';
 
 const router = Router();
-const prisma = new PrismaClient();
 
 // GET /api/analytics/capacity-vs-load?departmentId=X&year=2024
 router.get('/capacity-vs-load', async (req, res) => {
@@ -29,16 +28,16 @@ router.get('/capacity-vs-load', async (req, res) => {
             },
         });
 
-        // 3. Get tasks for Required (simplified: sum hours by department type)
-        // Map departmentId to departmentType (this is a simplification, in real app you'd have explicit mapping)
-        const dept = await prisma.department.findUnique({ where: { id: departmentId as string } });
-        let deptType = 'backend'; // default
-        if (dept?.name.includes('Аналитики')) deptType = 'analytics';
-        else if (dept?.name.includes('Тестирования')) deptType = 'qa';
-        else if (dept?.name.includes('Управление')) deptType = 'manager';
+        // 3. Get tasks for Required
+        // Find all role IDs that are used in this department to aggregate their estimates
+        const deptEmployees = await prisma.employee.findMany({
+            where: { departmentId: departmentId as string },
+            select: { roleId: true },
+        });
+        const roleIds = [...new Set(deptEmployees.map(e => e.roleId))];
 
-        const taskEstimates = await prisma.taskDepartmentEstimate.findMany({
-            where: { departmentType: deptType },
+        const taskEstimates = await prisma.taskRoleEstimate.findMany({
+            where: { roleId: { in: roleIds } },
             include: {
                 task: { select: { startDate: true, releaseDate: true } },
             },
@@ -53,7 +52,7 @@ router.get('/capacity-vs-load', async (req, res) => {
         // Sum allocations per month
         for (const alloc of allocations) {
             if (monthlyData[alloc.month]) {
-                monthlyData[alloc.month].allocated += (alloc.loadPercent / 100) * 160;
+                monthlyData[alloc.month].allocated += alloc.hours;
             }
         }
 

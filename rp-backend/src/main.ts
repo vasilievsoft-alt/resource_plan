@@ -1,7 +1,7 @@
 import express, { Request, Response, NextFunction } from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
-import { PrismaClient } from '@prisma/client';
+import prisma from './db';
 
 import authRouter from './routes/auth';
 import departmentsRouter from './routes/departments';
@@ -19,7 +19,7 @@ import adminRouter from './routes/admin';
 dotenv.config();
 
 const app = express();
-const prisma = new PrismaClient();
+// Prisma is imported from db.ts
 const PORT = process.env.PORT || 3001;
 
 // Middleware
@@ -62,4 +62,4 @@ process.on('SIGTERM', async () => {
     process.exit(0);
 });
 
-export { prisma };
+export { prisma }; // Keep for backward compatibility if needed, but prefer direct import from db.ts

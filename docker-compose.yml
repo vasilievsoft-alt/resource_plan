@@ -32,8 +32,23 @@ services:
       DATABASE_URL: postgresql://rp_user:rp_password@postgres:5432/rp_db?schema=public
       JWT_SECRET: production-secret-change-me-in-real-deployment
       PORT: 3001
+      MOCK_DB: "false"
     ports:
       - "3001:3001"
+
+  frontend:
+    build:
+      context: ./rp-app
+      dockerfile: Dockerfile
+      args:
+        - VITE_API_URL=http://localhost:3001/api
+        - VITE_USE_API=true
+    container_name: rp_frontend
+    restart: unless-stopped
+    ports:
+      - "3000:80"
+    depends_on:
+      - backend
 
 volumes:
   postgres_data:

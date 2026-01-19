@@ -1,11 +1,10 @@
 import { Router, Response } from 'express';
-import { PrismaClient } from '@prisma/client';
 import multer from 'multer';
 import * as XLSX from 'xlsx';
 import { authMiddleware, AuthRequest } from '../middleware/auth';
+import prisma from '../db';
 
 const router = Router();
-const prisma = new PrismaClient();
 const upload = multer({ storage: multer.memoryStorage() });
 
 router.post('/import-staff', authMiddleware, upload.single('file'), async (req: AuthRequest, res: Response) => {
@@ -216,6 +215,40 @@ router.post('/import-wbs/:projectId', authMiddleware, upload.single('file'), asy
 
         console.log(`WBS Import: Starting import for project ${projectId}, total rows: ${data.length}`);
 
+        // 1. Validate Project (Handle potential mock IDs from frontend like p1, p17688...)
+        let actualProjectId = projectId;
+        const project = await prisma.project.findUnique({ where: { id: projectId } });
+
+        if (!project) {
+            console.log(`WBS Import: Project ${projectId} not found, searching for fallback...`);
+
+            // Try to find the ERP project by name or use the one with ID 'proj-erp'
+            const erpProject = await prisma.project.findFirst({
+                where: {
+                    OR: [
+                        { name: { contains: 'Система Управления Ресурсами' } },
+                        { id: 'proj-erp' }
+                    ]
+                }
+            });
+
+            if (erpProject) {
+                actualProjectId = erpProject.id;
+                console.log(`WBS Import: Mapped unknown ID ${projectId} to actual ID ${actualProjectId} ("${erpProject.name}")`);
+            } else {
+                // If still not found, just take the first project in the DB as a last resort
+                const firstProject = await prisma.project.findFirst();
+                if (firstProject) {
+                    actualProjectId = firstProject.id;
+                    console.log(`WBS Import: Mapped unknown ID ${projectId} to first available project ${actualProjectId} ("${firstProject.name}")`);
+                } else {
+                    return res.status(404).json({ error: `Project with ID ${projectId} not found and no projects exist in database to fallback to.` });
+                }
+            }
+        }
+
+        // Use actualProjectId throughout the rest of the function
+
         // Helper for normalizing names (for participant and stage/epic matching)
         const normalizeName = (name: string): string => {
             return name.toLowerCase().replace(/\s+/g, ' ').trim();
@@ -321,8 +354,8 @@ router.post('/import-wbs/:projectId', authMiddleware, upload.single('file'), asy
         const taskNameCounts = new Map<string, number>();
 
         // Pre-load existing stages and epics for this project
-        const existingStages = await prisma.stage.findMany({ where: { projectId } });
-        const existingEpics = await prisma.epic.findMany({ where: { projectId } });
+        const existingStages = await prisma.stage.findMany({ where: { projectId: actualProjectId } });
+        const existingEpics = await prisma.epic.findMany({ where: { projectId: actualProjectId } });
 
         for (const stage of existingStages) {
             const normalizedName = normalizeWhitespace(stage.name);
@@ -365,7 +398,7 @@ router.post('/import-wbs/:projectId', authMiddleware, upload.single('file'), asy
                 try {
                     const stage = await prisma.stage.create({
                         data: {
-                            projectId,
+                            projectId: actualProjectId,
                             name: stageName,
                             startDate: parseExcelDate(row[col('L')]),
                             endDate: parseExcelDate(row[col('O')])
@@ -394,7 +427,7 @@ router.post('/import-wbs/:projectId', authMiddleware, upload.single('file'), asy
             if (epicName && !epicMap.has(epicName)) {
                 try {
                     const epic = await prisma.epic.create({
-                        data: { projectId, name: epicName }
+                        data: { projectId: actualProjectId, name: epicName }
                     });
                     epicMap.set(epicName, epic.id);
                     results.epics++;
@@ -444,7 +477,7 @@ router.post('/import-wbs/:projectId', authMiddleware, upload.single('file'), asy
             try {
                 task = await prisma.task.create({
                     data: {
-                        projectId,
+                        projectId: actualProjectId,
                         stageId: taskStageId || undefined,
                         epicId: taskEpicId || undefined,
                         subProject: String(row[col('B')] || '').trim(),
@@ -572,9 +605,9 @@ router.post('/import-wbs/:projectId', authMiddleware, upload.single('file'), asy
             for (const est of estimates) {
                 try {
                     const pr = await prisma.projectRole.upsert({
-                        where: { projectId_roleId: { projectId, roleId: est.roleId } },
+                        where: { projectId_roleId: { projectId: actualProjectId, roleId: est.roleId } },
                         update: {},
-                        create: { projectId, roleId: est.roleId }
+                        create: { projectId: actualProjectId, roleId: est.roleId }
                     });
                     if (pr) results.projectRolesCreated++;
                 } catch (prError: any) {

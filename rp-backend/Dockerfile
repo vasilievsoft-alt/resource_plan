@@ -1,5 +1,8 @@
 FROM node:20-alpine
 
+# Install openssl for Prisma
+RUN apk add --no-cache openssl libc6-compat
+
 WORKDIR /app
 
 # Install dependencies

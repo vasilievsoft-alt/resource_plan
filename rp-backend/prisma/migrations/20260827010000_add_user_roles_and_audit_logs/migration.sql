@@ -1,3 +1,6 @@
+-- CreateEnum
+CREATE TYPE "system_role" AS ENUM ('ADMIN', 'MP', 'RIP', 'GIP', 'USER');
+
 -- AlterTable
 ALTER TABLE "users" ADD COLUMN "role" "system_role" NOT NULL DEFAULT 'USER';
 

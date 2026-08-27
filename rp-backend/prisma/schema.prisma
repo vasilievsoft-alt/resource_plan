@@ -8,6 +8,22 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+enum SystemRole {
+  ADMIN
+  MP
+  RIP
+  GIP
+  USER
+
+  @@map("system_role")
+}
+
+// Системные роли:
+//  ADMIN — администратор, может всё (управление пользователями, журнал действий, все данные)
+//  MP    — менеджер проекта: редактирование данных проекта (карточка проекта, этапы)
+//  RIP   — руководитель: редактирование загрузки сотрудников и ВБС
+//  GIP   — главный инженер проекта: редактирование только ВБС
+//  USER  — только просмотр
 model User {
   id                  String             @id @default(uuid())
   login               String             @unique
@@ -15,12 +31,32 @@ model User {
   isSuperadmin        Boolean            @default(false) @map("is_superadmin")
   canEditProjectList  Boolean            @default(false) @map("can_edit_project_list")
   canEditEmployeeList Boolean            @default(false) @map("can_edit_employee_list")
+  role                SystemRole         @default(USER) @map("role")
   createdAt           DateTime           @default(now()) @map("created_at")
   updatedAt           DateTime           @updatedAt @map("updated_at")
   departmentAccess    DepartmentAccess[]
   projectAccess       ProjectAccess[]
+  auditLogs           AuditLog[]
 
   @@map("users")
+}
+
+model AuditLog {
+  id         String   @id @default(uuid())
+  userId     String?  @map("user_id")
+  userLogin  String?  @map("user_login")
+  action     String
+  entityType String?  @map("entity_type")
+  entityId   String?  @map("entity_id")
+  details    Json?
+  ip         String?
+  createdAt  DateTime @default(now()) @map("created_at")
+  user       User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([createdAt])
+  @@index([userId])
+  @@index([action])
+  @@map("audit_logs")
 }
 
 model ProjectAccess {
@@ -93,9 +129,11 @@ model Employee {
   roleId          String           @map("role_id")
   gradeId         String           @map("grade_id")
   erpRoleId       String?          @map("erp_role_id")
+  kaitenUserId    Int?             @map("kaiten_user_id")
   rate            Int              @default(100)
   createdAt       DateTime         @default(now()) @map("created_at")
   allocations     Allocation[]
+  timeLogs        TaskTimeLog[]
   department      Department       @relation(fields: [departmentId], references: [id])
   erpRole         ERPRole?         @relation(fields: [erpRoleId], references: [id])
   grade           Grade            @relation(fields: [gradeId], references: [id])
@@ -131,6 +169,9 @@ model Project {
   projectRoles  ProjectRole[]
   stages        Stage[]
   tasks         Task[]
+  wbsVersions   WbsVersion[] @relation("ProjectWbsVersions")
+  actualVersion WbsVersion?  @relation("ProjectActualVersion", fields: [actualVersionId], references: [id])
+  actualVersionId String?    @unique @map("actual_version_id")
 
   @@map("projects")
 }
@@ -193,13 +234,35 @@ model Task {
   plannedAcceptanceDate DateTime?          @map("planned_acceptance_date")
   estimatedCost         Float?             @map("estimated_cost")
   sdNumber              String?            @map("sd_number")
+  externalKey           String?            @map("external_key")
+  kaitenCardId          Int?               @map("kaiten_card_id")
+  kaitenUrl             String?            @map("kaiten_url")
+  kaitenSyncedAt        DateTime?          @map("kaiten_synced_at")
   assignments           TaskAssignment[]
   roleDetails           TaskRoleEstimate[]
+  timeLogs              TaskTimeLog[]
   epic                  Epic?              @relation(fields: [epicId], references: [id])
   project               Project            @relation(fields: [projectId], references: [id], onDelete: Cascade)
   stage                 Stage?             @relation(fields: [stageId], references: [id])
 
+  @@index([projectId, externalKey])
+  @@index([kaitenCardId])
   @@map("tasks")
+}
+
+model WbsVersion {
+  id        String   @id @default(uuid())
+  projectId String   @map("project_id")
+  version   Int
+  label     String?
+  source    String   @default("manual")
+  data      Json
+  createdAt DateTime @default(now()) @map("created_at")
+  project   Project  @relation("ProjectWbsVersions", fields: [projectId], references: [id], onDelete: Cascade)
+  actualForProject Project? @relation("ProjectActualVersion")
+
+  @@unique([projectId, version])
+  @@map("wbs_versions")
 }
 
 model TaskRoleEstimate {
@@ -229,4 +292,22 @@ model TaskAssignment {
 
   @@unique([taskId, employeeId, roleId])
   @@map("task_assignments")
+}
+
+model TaskTimeLog {
+  id         String   @id @default(uuid())
+  taskId     String   @map("task_id")
+  cardId     Int      @map("kaiten_card_id")
+  logId      Int      @map("kaiten_log_id")
+  employeeId String?  @map("employee_id")
+  minutes    Int
+  loggedDate DateTime @map("logged_date") @db.Date
+  syncedAt   DateTime @default(now()) @map("synced_at")
+  task       Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  employee   Employee? @relation(fields: [employeeId], references: [id], onDelete: SetNull)
+
+  @@unique([cardId, logId])
+  @@index([employeeId, loggedDate])
+  @@index([taskId])
+  @@map("task_time_logs")
 }

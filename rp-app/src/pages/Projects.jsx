@@ -1,11 +1,14 @@
 import React, { useState } from 'react';
 import { useData } from '../context/DataContext';
-import { Plus, Edit2, Trash2, ChevronDown, ChevronUp, Upload, FileDown, CheckCircle, AlertCircle, Loader2, Shield, FileOutput } from 'lucide-react';
-import { adminApi, projectsApi } from '../api/client';
+import { useAuth } from '../context/AuthContext';
+import { Plus, Edit2, Trash2, ChevronDown, ChevronUp, Upload, FileDown, CheckCircle, AlertCircle, Loader2, Shield, FileOutput, History, X } from 'lucide-react';
+import { adminApi, projectsApi, wbsVersionsApi } from '../api/client';
 import { exportProjectToXlsx } from '../utils/exportUtils';
 
 const Projects = () => {
-    const { projects, addProject, updateProject, deleteProject, roles, erpRoles, employees, reloadProject } = useData();
+    const { projects, addProject, updateProject, deleteProject, roles, erpRoles, employees, reloadProject, useApi } = useData();
+    // Ролевая модель: создание/удаление проектов — админ, редактирование данных — МП (и админ)
+    const { isAdmin, canEditProjectData, canEditWbs } = useAuth();
     const [isEditing, setIsEditing] = useState(false);
     const [currentProject, setCurrentProject] = useState(null);
     const [expandedProject, setExpandedProject] = useState(null);
@@ -13,6 +16,38 @@ const Projects = () => {
     const [isExporting, setIsExporting] = useState(null); // stores projectId being exported
     const [importResult, setImportResult] = useState(null);
     const [importError, setImportError] = useState(null);
+
+    // WBS versions per project: { [projectId]: { versions, actualVersionId, isLoading } }
+    const [projectVersions, setProjectVersions] = useState({});
+
+    const loadProjectVersions = async (projectId) => {
+        setProjectVersions(prev => ({ ...prev, [projectId]: { ...(prev[projectId] || {}), isLoading: true } }));
+        try {
+            const res = await wbsVersionsApi.list(projectId);
+            setProjectVersions(prev => ({ ...prev, [projectId]: { versions: res.versions || [], actualVersionId: res.actualVersionId } }));
+        } catch (err) {
+            console.error('Failed to load WBS versions:', err);
+            setProjectVersions(prev => ({ ...prev, [projectId]: { versions: [], actualVersionId: null } }));
+        }
+    };
+
+    const handleAssignActualVersion = async (projectId, versionId) => {
+        const info = projectVersions[projectId];
+        const ver = info?.versions?.find(v => v.id === versionId);
+        if (!confirm(`Назначить v${ver?.version} актуальной? Текущий состав задач проекта будет заменён содержимым этой версии.`)) return;
+        try {
+            await wbsVersionsApi.setActual(projectId, versionId);
+            await Promise.all([loadProjectVersions(projectId), reloadProject(projectId)]);
+        } catch (err) {
+            alert('Ошибка назначения версии: ' + err.message);
+        }
+    };
+
+    const toggleExpand = (projectId) => {
+        const next = expandedProject === projectId ? null : projectId;
+        setExpandedProject(next);
+        if (next && useApi && !projectVersions[next]) loadProjectVersions(next);
+    };
 
     const initialFormState = {
         name: '',
@@ -132,15 +167,21 @@ const Projects = () => {
         <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2rem' }}>
                 <h1>Проекты</h1>
-                <button className="btn btn-primary" onClick={startNew}>
-                    <Plus size={18} style={{ marginRight: '0.5rem' }} /> Добавить проект
-                </button>
+                {isAdmin && (
+                    <button className="btn btn-primary" onClick={startNew}>
+                        <Plus size={18} style={{ marginRight: '0.5rem' }} /> Добавить проект
+                    </button>
+                )}
             </div>
 
             {isEditing && (
-                <div className="card" style={{ marginBottom: '2rem', animation: 'fadeIn 0.3s' }}>
-                    <h2 style={{ marginBottom: '1.5rem' }}>{currentProject ? 'Редактировать проект' : 'Новый проект'}</h2>
-                    <form onSubmit={handleSubmit}>
+                <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(0,0,0,0.7)', backdropFilter: 'blur(6px)', zIndex: 1500, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1.5rem' }}>
+                    <div className="card" style={{ width: '100%', maxWidth: '900px', maxHeight: '92vh', overflowY: 'auto', border: '1px solid var(--accent-primary)', animation: 'fadeIn 0.3s' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
+                            <h2 style={{ margin: 0 }}>{currentProject ? 'Редактировать проект' : 'Новый проект'}</h2>
+                            <button type="button" onClick={() => setIsEditing(false)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-secondary)' }}><X size={24} /></button>
+                        </div>
+                        <form onSubmit={handleSubmit}>
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '1.5rem', marginBottom: '1.5rem' }}>
                             <div>
                                 <label style={{ display: 'block', marginBottom: '0.5rem', color: 'var(--text-secondary)' }}>Название</label>
@@ -348,6 +389,8 @@ const Projects = () => {
                                             <span>Этапов: <strong>{importResult.stages}</strong>{importResult.stagesReused > 0 && ` (+${importResult.stagesReused} существ.)`}</span>
                                             <span>Эпиков: <strong>{importResult.epics}</strong>{importResult.epicsReused > 0 && ` (+${importResult.epicsReused} существ.)`}</span>
                                             <span>Задач: <strong>{importResult.tasks}</strong></span>
+                                            {!!importResult.tasksUpdated && <span>Обновлено задач: <strong>{importResult.tasksUpdated}</strong></span>}
+                                            {importResult.versionCreated != null && <span style={{ color: '#22c55e' }}>Создана версия <strong>v{importResult.versionCreated}</strong> (актуальная)</span>}
                                             {importResult.rolesAssigned > 0 && <span>Оценок ролей: <strong>{importResult.rolesAssigned}</strong></span>}
                                             {importResult.projectRolesCreated > 0 && <span>Ролей проекта: <strong>{importResult.projectRolesCreated}</strong></span>}
                                         </div>
@@ -360,7 +403,8 @@ const Projects = () => {
                                 )}
                             </div>
                         )}
-                    </form>
+                        </form>
+                    </div>
                 </div>
             )}
 
@@ -385,7 +429,7 @@ const Projects = () => {
                                         <button
                                             className="btn btn-secondary"
                                             style={{ padding: '0.25rem' }}
-                                            onClick={() => setExpandedProject(expandedProject === project.id ? null : project.id)}
+                                            onClick={() => toggleExpand(project.id)}
                                         >
                                             {expandedProject === project.id ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
                                         </button>
@@ -411,9 +455,11 @@ const Projects = () => {
                                     </td>
                                     <td>
                                         <div style={{ display: 'flex', gap: '0.5rem' }}>
-                                            <button className="btn btn-secondary" style={{ padding: '0.25rem' }} onClick={() => startEdit(project)}>
-                                                <Edit2 size={16} />
-                                            </button>
+                                            {canEditProjectData && (
+                                                <button className="btn btn-secondary" style={{ padding: '0.25rem' }} onClick={() => startEdit(project)} title="Редактировать данные проекта">
+                                                    <Edit2 size={16} />
+                                                </button>
+                                            )}
                                             <button
                                                 className="btn btn-secondary"
                                                 style={{ padding: '0.25rem' }}
@@ -423,9 +469,11 @@ const Projects = () => {
                                             >
                                                 {isExporting === project.id ? <Loader2 size={16} className="animate-spin" /> : <FileOutput size={16} />}
                                             </button>
-                                            <button className="btn btn-secondary" style={{ padding: '0.25rem', color: 'var(--danger)' }} onClick={() => handleDelete(project.id)}>
-                                                <Trash2 size={16} />
-                                            </button>
+                                            {isAdmin && (
+                                                <button className="btn btn-secondary" style={{ padding: '0.25rem', color: 'var(--danger)' }} onClick={() => handleDelete(project.id)} title="Удалить проект">
+                                                    <Trash2 size={16} />
+                                                </button>
+                                            )}
                                         </div>
                                     </td>
                                 </tr>
@@ -464,6 +512,51 @@ const Projects = () => {
                                                     ))}
                                                     {(project.projectRoles || []).length === 0 && <span style={{ color: 'var(--text-secondary)' }}>Нет назначенных ролей</span>}
                                                 </div>
+
+                                                {useApi && (
+                                                    <div style={{ marginTop: '1.25rem', paddingTop: '1rem', borderTop: '1px dashed var(--border-color)' }}>
+                                                        <h4 style={{ marginBottom: '0.75rem', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                                            <History size={16} /> Актуальная версия WBS
+                                                        </h4>
+                                                        {(() => {
+                                                            const info = projectVersions[project.id];
+                                                            if (!info || info.isLoading) {
+                                                                return <span style={{ color: 'var(--text-secondary)', fontSize: '0.85rem' }}>Загрузка версий...</span>;
+                                                            }
+                                                            if (!info.versions || info.versions.length === 0) {
+                                                                return (
+                                                                    <span style={{ color: 'var(--text-secondary)', fontSize: '0.85rem' }}>
+                                                                        Версий ещё нет — они создаются при импорте WBS вручную на странице WBS.
+                                                                    </span>
+                                                                );
+                                                            }
+                                                            const isActualMissing = !info.actualVersionId;
+                                                            return (
+                                                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+                                                                    <select
+                                                                        value={info.actualVersionId || ''}
+                                                                        onChange={e => e.target.value && handleAssignActualVersion(project.id, e.target.value)}
+                                                                        disabled={!canEditWbs}
+                                                                        title={!canEditWbs ? 'Доступно только админу, РИП или ГИП' : undefined}
+                                                                    >
+                                                                        {isActualMissing && <option value="">— не назначена (используется последний импорт) —</option>}
+                                                                        {info.versions.map(v => (
+                                                                            <option key={v.id} value={v.id}>
+                                                                                v{v.version}{v.label ? ` — ${v.label}` : ''} ({v.source}, от {new Date(v.createdAt).toLocaleDateString()})
+                                                                            </option>
+                                                                        ))}
+                                                                    </select>
+                                                                    <button className="btn btn-secondary" onClick={() => loadProjectVersions(project.id)}>
+                                                                        Обновить
+                                                                    </button>
+                                                                    <small style={{ color: 'var(--text-secondary)' }}>
+                                                                        Определяет состав задач и загрузку сотрудников; не обязана быть последней
+                                                                    </small>
+                                                                </div>
+                                                            );
+                                                        })()}
+                                                    </div>
+                                                )}
                                             </div>
                                         </td>
                                     </tr>

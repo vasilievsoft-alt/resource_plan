@@ -1,6 +1,7 @@
 import { Router, Response } from 'express';
 import prisma from '../db';
-import { authMiddleware, AuthRequest } from '../middleware/auth';
+import { authMiddleware, AuthRequest, isAdmin } from '../middleware/auth';
+import { logAction, AuditActions } from '../services/audit';
 
 const router = Router();
 // Prisma is imported from db.ts
@@ -52,17 +53,21 @@ router.get('/:id', async (req, res) => {
     }
 });
 
-// POST /api/employees (Requires canEditEmployeeList)
+// POST /api/employees (Только админ, либо устаревший флаг canEditEmployeeList)
 router.post('/', authMiddleware, async (req: AuthRequest, res: Response) => {
     try {
-        if (!req.user?.isSuperadmin && !req.user?.canEditEmployeeList) {
-            return res.status(403).json({ error: 'Forbidden: No permission to add employees' });
+        if (!isAdmin(req.user) && !req.user?.canEditEmployeeList) {
+            return res.status(403).json({ error: 'Forbidden: Нет прав на добавление сотрудников' });
         }
 
-        const { fullName, departmentId, roleId, gradeId, erpRoleId, rate } = req.body;
+        const { fullName, departmentId, roleId, gradeId, erpRoleId, rate, kaitenUserId } = req.body;
         if (!fullName || !departmentId || !roleId || !gradeId) {
             return res.status(400).json({ error: 'fullName, departmentId, roleId, gradeId are required' });
         }
+
+        const parsedKaitenUserId = kaitenUserId !== undefined && kaitenUserId !== null && String(kaitenUserId).trim() !== ''
+            ? parseInt(String(kaitenUserId), 10)
+            : null;
 
         const employee = await prisma.employee.create({
             data: {
@@ -71,10 +76,13 @@ router.post('/', authMiddleware, async (req: AuthRequest, res: Response) => {
                 roleId,
                 gradeId,
                 erpRoleId: erpRoleId || null,
+                kaitenUserId: Number.isNaN(parsedKaitenUserId) ? null : parsedKaitenUserId,
                 rate: rate ?? 100,
             },
             include: { department: true, role: true, grade: true, erpRole: true },
         });
+
+        await logAction(req, AuditActions.EMPLOYEE_CREATE, 'employee', employee.id, { fullName });
         res.status(201).json(employee);
     } catch (error) {
         console.error('Create employee error:', error);
@@ -85,11 +93,14 @@ router.post('/', authMiddleware, async (req: AuthRequest, res: Response) => {
 // PUT /api/employees/:id
 router.put('/:id', authMiddleware, async (req: AuthRequest, res: Response) => {
     try {
-        if (!req.user?.isSuperadmin && !req.user?.canEditEmployeeList) {
+        if (!isAdmin(req.user) && !req.user?.canEditEmployeeList) {
             return res.status(403).json({ error: 'Forbidden' });
         }
 
-        const { fullName, departmentId, roleId, gradeId, erpRoleId, rate } = req.body;
+        const { fullName, departmentId, roleId, gradeId, erpRoleId, rate, kaitenUserId } = req.body;
+        const parsedKaitenUserId = kaitenUserId !== undefined && kaitenUserId !== null && String(kaitenUserId).trim() !== ''
+            ? parseInt(String(kaitenUserId), 10)
+            : null;
         const employee = await prisma.employee.update({
             where: { id: req.params.id },
             data: {
@@ -98,10 +109,15 @@ router.put('/:id', authMiddleware, async (req: AuthRequest, res: Response) => {
                 roleId,
                 gradeId,
                 erpRoleId: erpRoleId !== undefined ? (erpRoleId || null) : undefined,
+                kaitenUserId: kaitenUserId !== undefined
+                    ? (Number.isNaN(parsedKaitenUserId) ? null : parsedKaitenUserId)
+                    : undefined,
                 rate,
             },
             include: { department: true, role: true, grade: true, erpRole: true },
         });
+
+        await logAction(req, AuditActions.EMPLOYEE_UPDATE, 'employee', employee.id, { fullName });
         res.json(employee);
     } catch (error) {
         console.error('Update employee error:', error);
@@ -112,11 +128,12 @@ router.put('/:id', authMiddleware, async (req: AuthRequest, res: Response) => {
 // DELETE /api/employees/:id
 router.delete('/:id', authMiddleware, async (req: AuthRequest, res: Response) => {
     try {
-        if (!req.user?.isSuperadmin && !req.user?.canEditEmployeeList) {
+        if (!isAdmin(req.user) && !req.user?.canEditEmployeeList) {
             return res.status(403).json({ error: 'Forbidden' });
         }
 
         await prisma.employee.delete({ where: { id: req.params.id } });
+        await logAction(req, AuditActions.EMPLOYEE_DELETE, 'employee', req.params.id);
         res.status(204).send();
     } catch (error) {
         res.status(500).json({ error: 'Failed to delete employee' });

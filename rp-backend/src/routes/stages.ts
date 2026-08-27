@@ -1,19 +1,21 @@
 import { Router, Response } from 'express';
 import prisma from '../db';
-import { authMiddleware, AuthRequest } from '../middleware/auth';
+import { authMiddleware, AuthRequest, isMP } from '../middleware/auth';
+import { logAction, AuditActions } from '../services/audit';
 
 const router = Router();
 // Prisma is imported from db.ts
 
 // Helper: Check if user can edit project
+// Этапы — часть данных проекта: админ, МП или write_meta доступ.
 async function canEditProject(user: AuthRequest['user'], projectId: string): Promise<boolean> {
     if (!user) return false;
-    if (user.isSuperadmin || user.canEditProjectList) return true;
+    if (isMP(user)) return true;
 
     const access = await prisma.projectAccess.findUnique({
         where: { userId_projectId: { userId: user.id, projectId } },
     });
-    return access?.permissionLevel === 'write_meta';
+    return !!access && access.permissionLevel === 'write_meta';
 }
 
 // GET /api/stages?projectId=xxx
@@ -72,6 +74,7 @@ router.post('/', authMiddleware, async (req: AuthRequest, res: Response) => {
                 endDate: endDate ? new Date(endDate) : null,
             },
         });
+        await logAction(req, AuditActions.STAGE_CREATE, 'stage', stage.id, { projectId, name });
         res.status(201).json(stage);
     } catch (error) {
         res.status(500).json({ error: 'Failed to create stage' });
@@ -98,6 +101,7 @@ router.put('/:id', authMiddleware, async (req: AuthRequest, res: Response) => {
                 endDate: endDate ? new Date(endDate) : undefined,
             },
         });
+        await logAction(req, AuditActions.STAGE_UPDATE, 'stage', stage.id, { projectId: existing.projectId, name });
         res.json(stage);
     } catch (error) {
         res.status(500).json({ error: 'Failed to update stage' });
@@ -115,6 +119,7 @@ router.delete('/:id', authMiddleware, async (req: AuthRequest, res: Response) =>
         }
 
         await prisma.stage.delete({ where: { id: req.params.id } });
+        await logAction(req, AuditActions.STAGE_DELETE, 'stage', req.params.id, { projectId: existing.projectId, name: existing.name });
         res.status(204).send();
     } catch (error) {
         res.status(500).json({ error: 'Failed to delete stage' });

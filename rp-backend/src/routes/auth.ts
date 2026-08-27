@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
 import prisma from '../db';
+import { logAction, AuditActions } from '../services/audit';
 
 const router = Router();
 // Prisma is imported from db.ts
@@ -17,19 +18,22 @@ router.post('/login', async (req: Request, res: Response) => {
 
         const user = await prisma.user.findUnique({ where: { login } });
 
-        if (!user) {
+        // Псевдо-AUTH request для журнала аудита (пользователь ещё не аутентифицирован)
+        const auditReq: any = { ip: req.ip, ips: req.ips, user: user ? { id: user.id, login: user.login } : undefined };
+
+        const isPasswordValid = user ? await bcrypt.compare(password, user.passwordHash) : false;
+        if (!user || !isPasswordValid) {
+            await logAction(auditReq, AuditActions.LOGIN_FAILED, 'user', login, { reason: !user ? 'unknown_login' : 'bad_password' });
             return res.status(401).json({ error: 'Invalid credentials' });
         }
 
-        const isPasswordValid = await bcrypt.compare(password, user.passwordHash);
-        if (!isPasswordValid) {
-            return res.status(401).json({ error: 'Invalid credentials' });
-        }
+        await logAction(auditReq, AuditActions.LOGIN_SUCCESS, 'user', user.id);
 
         const token = jwt.sign(
             {
                 id: user.id,
                 login: user.login,
+                role: user.role,
                 isSuperadmin: user.isSuperadmin,
                 canEditProjectList: user.canEditProjectList,
                 canEditEmployeeList: user.canEditEmployeeList,
@@ -43,6 +47,7 @@ router.post('/login', async (req: Request, res: Response) => {
             user: {
                 id: user.id,
                 login: user.login,
+                role: user.role,
                 isSuperadmin: user.isSuperadmin,
                 canEditProjectList: user.canEditProjectList,
                 canEditEmployeeList: user.canEditEmployeeList,
@@ -76,6 +81,7 @@ router.get('/me', async (req: Request, res: Response) => {
         res.json({
             id: user.id,
             login: user.login,
+            role: user.role,
             isSuperadmin: user.isSuperadmin,
             canEditProjectList: user.canEditProjectList,
             canEditEmployeeList: user.canEditEmployeeList,

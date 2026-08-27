@@ -15,6 +15,7 @@ import rolesRouter from './routes/roles';
 import erpRolesRouter from './routes/erp-roles';
 import stagesRouter from './routes/stages';
 import adminRouter from './routes/admin';
+import kaitenRouter from './routes/kaiten';
 
 dotenv.config();
 
@@ -44,6 +45,7 @@ app.use('/api/roles', rolesRouter);
 app.use('/api/erp-roles', erpRolesRouter);
 app.use('/api/stages', stagesRouter);
 app.use('/api/admin', adminRouter);
+app.use('/api/kaiten', kaitenRouter);
 
 // Error handler
 app.use((err: Error, req: Request, res: Response, next: NextFunction) => {

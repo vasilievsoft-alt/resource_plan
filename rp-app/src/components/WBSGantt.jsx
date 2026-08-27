@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect, useCallback, useRef } from 'react';
 import { Gantt, ViewMode } from 'gantt-task-react';
 import "gantt-task-react/dist/index.css";
-import { format } from 'date-fns';
+import { format, addDays } from 'date-fns';
 
 // --- Components ---
 
@@ -92,7 +92,7 @@ const TaskListTable = ({ rowHeight, tasks: displayTasks, onExpanderClick }) => {
 };
 
 // --- Helper: Transform WBS tasks to Gantt format ---
-const transformToGanttTasks = (tasks) => {
+const transformToGanttTasks = (tasks, readOnly = false) => {
     return tasks
         .filter(t => t.startDate && t.releaseDate)
         .map(t => {
@@ -101,18 +101,24 @@ const transformToGanttTasks = (tasks) => {
 
             if (isNaN(start.getTime()) || isNaN(end.getTime())) return null;
 
+            // gantt-task-react draws broken bars when end <= start
+            let safeEnd = end;
+            if (safeEnd.getTime() <= start.getTime()) {
+                safeEnd = addDays(start, 1);
+            }
+
             let baseColor = 'var(--accent-primary)';
             if (t.statusPercent === 100) baseColor = 'var(--accent-success)';
             else if (t.statusPercent > 50) baseColor = 'var(--accent-warning)';
 
             return {
                 start,
-                end,
+                end: safeEnd,
                 name: t.result || 'Unnamed Task',
                 id: t.id,
                 type: 'task',
                 progress: t.statusPercent || 0,
-                isDisabled: false,
+                isDisabled: readOnly,
                 styles: {
                     progressColor: baseColor,
                     progressSelectedColor: baseColor,
@@ -171,7 +177,7 @@ const GanttWrapper = React.memo(({
                 viewMode={viewMode}
                 locale="ru"
                 listCellWidth={LIST_COLUMN_WIDTH}
-                columnWidth={viewMode === ViewMode.Month ? 50 : viewMode === ViewMode.Week ? 100 : 25}
+                columnWidth={viewMode === ViewMode.Month ? 120 : viewMode === ViewMode.Week ? 80 : 30}
                 barFill={60}
                 barCornerRadius={4}
                 barProgressColor="var(--accent-primary)"
@@ -196,22 +202,20 @@ const GanttWrapper = React.memo(({
             />
         </div>
     );
-}, (prevProps, nextProps) => {
-    return prevProps.viewMode === nextProps.viewMode &&
-        prevProps.initialTasks.length === nextProps.initialTasks.length;
 });
 
 // --- Main Component ---
-const WBSGantt = ({ tasks, onUpdateTask, onEditTask }) => {
+const WBSGantt = ({ tasks, onUpdateTask, onEditTask, readOnly = false }) => {
     const [viewMode, setViewMode] = useState(ViewMode.Month);
     const tasksRef = useRef(tasks);
     useEffect(() => {
         tasksRef.current = tasks;
     }, [tasks]);
 
-    const ganttTasks = useMemo(() => transformToGanttTasks(tasks), [tasks]);
+    const ganttTasks = useMemo(() => transformToGanttTasks(tasks, readOnly), [tasks, readOnly]);
 
     const handleDateChange = useCallback((task) => {
+        if (readOnly) return;
         const original = tasksRef.current.find(t => t.id === task.id);
         if (!original) return;
 
@@ -222,9 +226,10 @@ const WBSGantt = ({ tasks, onUpdateTask, onEditTask }) => {
         };
 
         onUpdateTask(updatedTask);
-    }, [onUpdateTask]);
+    }, [onUpdateTask, readOnly]);
 
     const handleProgressChange = useCallback((task) => {
+        if (readOnly) return;
         const original = tasksRef.current.find(t => t.id === task.id);
         if (!original) return;
 
@@ -234,7 +239,7 @@ const WBSGantt = ({ tasks, onUpdateTask, onEditTask }) => {
         };
 
         onUpdateTask(updatedTask);
-    }, [onUpdateTask]);
+    }, [onUpdateTask, readOnly]);
 
     const handleExpanderClick = useCallback((task) => {
         if (onEditTask && task.originalTask) {

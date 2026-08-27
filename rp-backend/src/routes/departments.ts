@@ -1,6 +1,7 @@
-import { Router, Response } from 'express';
+﻿import { Router, Response } from 'express';
 import prisma from '../db';
-import { authMiddleware, AuthRequest, requireSuperadmin } from '../middleware/auth';
+import { authMiddleware, AuthRequest, requireAdmin } from '../middleware/auth';
+import { logAction, AuditActions } from '../services/audit';
 
 const router = Router();
 // Prisma is imported from db.ts
@@ -43,12 +44,13 @@ router.get('/:id', async (req, res) => {
 });
 
 // POST /api/departments (Superadmin only)
-router.post('/', authMiddleware, requireSuperadmin, async (req: AuthRequest, res: Response) => {
+router.post('/', authMiddleware, requireAdmin, async (req: AuthRequest, res: Response) => {
     try {
         const { name } = req.body;
         if (!name) return res.status(400).json({ error: 'Name is required' });
 
         const dept = await prisma.department.create({ data: { name } });
+        await logAction(req, AuditActions.DEPARTMENT_CREATE, 'department', dept.id, { name });
         res.status(201).json(dept);
     } catch (error) {
         res.status(500).json({ error: 'Failed to create department' });
@@ -56,13 +58,14 @@ router.post('/', authMiddleware, requireSuperadmin, async (req: AuthRequest, res
 });
 
 // PUT /api/departments/:id (Superadmin only)
-router.put('/:id', authMiddleware, requireSuperadmin, async (req: AuthRequest, res: Response) => {
+router.put('/:id', authMiddleware, requireAdmin, async (req: AuthRequest, res: Response) => {
     try {
         const { name } = req.body;
         const dept = await prisma.department.update({
             where: { id: req.params.id },
             data: { name },
         });
+        await logAction(req, AuditActions.DEPARTMENT_UPDATE, 'department', dept.id, { name });
         res.json(dept);
     } catch (error) {
         res.status(500).json({ error: 'Failed to update department' });
@@ -70,9 +73,10 @@ router.put('/:id', authMiddleware, requireSuperadmin, async (req: AuthRequest, r
 });
 
 // DELETE /api/departments/:id (Superadmin only)
-router.delete('/:id', authMiddleware, requireSuperadmin, async (req: AuthRequest, res: Response) => {
+router.delete('/:id', authMiddleware, requireAdmin, async (req: AuthRequest, res: Response) => {
     try {
         await prisma.department.delete({ where: { id: req.params.id } });
+        await logAction(req, AuditActions.DEPARTMENT_DELETE, 'department', req.params.id);
         res.status(204).send();
     } catch (error) {
         res.status(500).json({ error: 'Failed to delete department' });
@@ -80,3 +84,4 @@ router.delete('/:id', authMiddleware, requireSuperadmin, async (req: AuthRequest
 });
 
 export default router;
+

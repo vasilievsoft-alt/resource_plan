@@ -1,11 +1,24 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useData } from '../context/DataContext';
-import { Plus, Edit2, User, Loader, Trash2 } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
+import { Plus, Edit2, User, Loader, Trash2, X } from 'lucide-react';
+import { kaitenApi } from '../api/client';
+
+// Цвет метки Kaiten (совпадает с Departments)
+const FACT_COLOR = '#f59e0b';
 
 const Employees = () => {
     const { employees, departments, projects, roles, erpRoles, grades, ROLES, GRADES, addEmployee, updateEmployee, deleteEmployee, isLoading } = useData();
+    // Ролевая модель: справочник сотрудников редактирует только админ
+    const { isAdmin } = useAuth();
     const [isEditing, setIsEditing] = useState(false);
     const [currentEmployee, setCurrentEmployee] = useState(null);
+
+    // Пользователи Kaiten для сопоставления
+    const [kaitenUsers, setKaitenUsers] = useState([]);
+    useEffect(() => {
+        kaitenApi.getUsers().then(setKaitenUsers).catch(() => setKaitenUsers([]));
+    }, []);
 
     // Use API roles/grades if available, fallback to mock ROLES/GRADES
     const availableRoles = roles?.length > 0 ? roles : (ROLES ? Object.values(ROLES) : []);
@@ -18,7 +31,8 @@ const Employees = () => {
         gradeId: availableGrades[0]?.id || '',
         departmentId: departments[0]?.id || '',
         erpRoleId: '',
-        rate: 100
+        rate: 100,
+        kaitenUserId: ''
     };
     const [formData, setFormData] = useState(initialFormState);
 
@@ -40,7 +54,8 @@ const Employees = () => {
             gradeId: emp.gradeId || emp.grade?.id || '',
             departmentId: emp.departmentId || '',
             erpRoleId: emp.erpRoleId || emp.erpRole?.id || '',
-            rate: emp.rate || 100
+            rate: emp.rate || 100,
+            kaitenUserId: emp.kaitenUserId != null ? String(emp.kaitenUserId) : ''
         });
         setIsEditing(true);
     };
@@ -60,7 +75,8 @@ const Employees = () => {
                 gradeId: formData.gradeId,
                 departmentId: formData.departmentId,
                 erpRoleId: formData.erpRoleId || null,
-                rate: formData.rate
+                rate: formData.rate,
+                kaitenUserId: formData.kaitenUserId || null
             };
             if (currentEmployee) {
                 await updateEmployee({ ...data, id: currentEmployee.id });
@@ -123,15 +139,21 @@ const Employees = () => {
         <div>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2rem' }}>
                 <h1>Сотрудники ({employees.length})</h1>
-                <button className="btn btn-primary" onClick={startNew}>
-                    <Plus size={18} style={{ marginRight: '0.5rem' }} /> Добавить сотрудника
-                </button>
+                {isAdmin && (
+                    <button className="btn btn-primary" onClick={startNew}>
+                        <Plus size={18} style={{ marginRight: '0.5rem' }} /> Добавить сотрудника
+                    </button>
+                )}
             </div>
 
             {isEditing && (
-                <div className="card" style={{ marginBottom: '2rem', animation: 'fadeIn 0.3s' }}>
-                    <h2 style={{ marginBottom: '1.5rem' }}>{currentEmployee ? 'Редактировать сотрудника' : 'Новый сотрудник'}</h2>
-                    <form onSubmit={handleSubmit}>
+                <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(0,0,0,0.7)', backdropFilter: 'blur(6px)', zIndex: 1500, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1.5rem' }}>
+                    <div className="card" style={{ width: '100%', maxWidth: '760px', maxHeight: '92vh', overflowY: 'auto', border: '1px solid var(--accent-primary)', animation: 'fadeIn 0.3s' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1.5rem' }}>
+                            <h2 style={{ margin: 0 }}>{currentEmployee ? 'Редактировать сотрудника' : 'Новый сотрудник'}</h2>
+                            <button type="button" onClick={() => setIsEditing(false)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-secondary)' }}><X size={24} /></button>
+                        </div>
+                        <form onSubmit={handleSubmit}>
                         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '1.5rem', marginBottom: '1.5rem' }}>
                             <div>
                                 <label style={{ display: 'block', marginBottom: '0.5rem', color: 'var(--text-secondary)' }}>ФИО</label>
@@ -203,12 +225,41 @@ const Employees = () => {
                                     onChange={e => setFormData({ ...formData, rate: parseInt(e.target.value) || 100 })}
                                 />
                             </div>
+                            <div>
+                                <label style={{ display: 'block', marginBottom: '0.5rem', color: 'var(--text-secondary)' }}>
+                                    Пользователь Kaiten
+                                </label>
+                                {kaitenUsers.length > 0 ? (
+                                    <select
+                                        style={{ width: '100%' }}
+                                        value={formData.kaitenUserId || ''}
+                                        onChange={e => setFormData({ ...formData, kaitenUserId: e.target.value })}
+                                    >
+                                        <option value="">-- Не сопоставлен --</option>
+                                        {kaitenUsers.map(u => (
+                                            <option key={u.id} value={u.id}>{u.fullName}{u.email ? ` (${u.email})` : ''}</option>
+                                        ))}
+                                    </select>
+                                ) : (
+                                    <input
+                                        type="text"
+                                        style={{ width: '100%' }}
+                                        placeholder="Kaiten недоступен — введите ID вручную"
+                                        value={formData.kaitenUserId || ''}
+                                        onChange={e => setFormData({ ...formData, kaitenUserId: e.target.value })}
+                                    />
+                                )}
+                                <small style={{ fontSize: '0.7rem', color: 'var(--text-secondary)' }}>
+                                    Нужен для учёта фактических часов из Kaiten
+                                </small>
+                            </div>
                         </div>
                         <div style={{ display: 'flex', gap: '1rem', justifyContent: 'flex-end' }}>
                             <button type="button" className="btn btn-secondary" onClick={() => setIsEditing(false)}>Отмена</button>
                             <button type="submit" className="btn btn-primary">Сохранить</button>
                         </div>
                     </form>
+                    </div>
                 </div>
             )}
 
@@ -239,6 +290,12 @@ const Employees = () => {
                                                 <User size={16} />
                                             </div>
                                             <span style={{ fontWeight: '500' }}>{getEmployeeName(emp)}</span>
+                                            {emp.kaitenUserId != null && (
+                                                <span
+                                                    title={`Сопоставлен с пользователем Kaiten #${emp.kaitenUserId}`}
+                                                    style={{ fontSize: '0.65rem', color: FACT_COLOR, border: `1px solid ${FACT_COLOR}`, borderRadius: '4px', padding: '0 4px' }}
+                                                >Kaiten</span>
+                                            )}
                                         </div>
                                     </td>
                                     <td>
@@ -271,12 +328,16 @@ const Employees = () => {
                                     </td>
                                     <td>
                                         <div style={{ display: 'flex', gap: '0.5rem' }}>
-                                            <button className="btn btn-secondary" style={{ padding: '0.25rem' }} onClick={() => startEdit(emp)}>
-                                                <Edit2 size={16} />
-                                            </button>
-                                            <button className="btn btn-secondary" style={{ padding: '0.25rem', color: 'var(--danger)' }} onClick={() => handleDelete(emp.id)}>
-                                                <Trash2 size={16} />
-                                            </button>
+                                            {isAdmin && (
+                                                <>
+                                                    <button className="btn btn-secondary" style={{ padding: '0.25rem' }} onClick={() => startEdit(emp)} title="Редактировать">
+                                                        <Edit2 size={16} />
+                                                    </button>
+                                                    <button className="btn btn-secondary" style={{ padding: '0.25rem', color: 'var(--danger)' }} onClick={() => handleDelete(emp.id)} title="Удалить">
+                                                        <Trash2 size={16} />
+                                                    </button>
+                                                </>
+                                            )}
                                         </div>
                                     </td>
                                 </tr>

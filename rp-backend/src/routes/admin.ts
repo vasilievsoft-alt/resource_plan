@@ -1,16 +1,20 @@
 import { Router, Response } from 'express';
 import multer from 'multer';
 import * as XLSX from 'xlsx';
-import { authMiddleware, AuthRequest } from '../middleware/auth';
+import bcrypt from 'bcryptjs';
+import { authMiddleware, AuthRequest, isAdmin, canEditWbsRole } from '../middleware/auth';
 import prisma from '../db';
+import { createWbsVersion } from '../services/wbsVersion';
+import { logAction, AuditActions } from '../services/audit';
 
 const router = Router();
 const upload = multer({ storage: multer.memoryStorage() });
 
 router.post('/import-staff', authMiddleware, upload.single('file'), async (req: AuthRequest, res: Response) => {
     try {
-        if (!req.user?.isSuperadmin) {
-            return res.status(403).json({ error: 'Forbidden: Only superadmin can import staff' });
+        // Импорт справочника сотрудников — только админ
+        if (!isAdmin(req.user)) {
+            return res.status(403).json({ error: 'Forbidden: Только администратор может импортировать сотрудников' });
         }
 
         if (!req.file) {
@@ -154,6 +158,16 @@ router.post('/import-staff', authMiddleware, upload.single('file'), async (req: 
             }
         }
 
+        await logAction(req, AuditActions.IMPORT_STAFF, 'employee', null, {
+            file: req.file?.originalname,
+            departmentsCreated: results.departmentsCreated,
+            erpRolesCreated: results.erpRolesCreated,
+            techRolesCreated: results.techRolesCreated,
+            employeesCreated: results.employeesCreated,
+            skipped: results.skipped,
+            errors: results.errors.length,
+        });
+
         res.json({ message: 'Import completed', results });
     } catch (error: any) {
         console.error('Import error:', error);
@@ -204,6 +218,18 @@ router.post('/import-wbs/:projectId', authMiddleware, upload.single('file'), asy
     try {
         const { projectId } = req.params;
         if (!req.file) return res.status(400).json({ error: 'No file uploaded' });
+
+        // Импорт ВБС — админ, РИП, ГИП (либо write_meta доступ к проекту)
+        let canImportWbs = canEditWbsRole(req.user);
+        if (!canImportWbs && req.user) {
+            const access = await prisma.projectAccess.findUnique({
+                where: { userId_projectId: { userId: req.user.id, projectId } },
+            });
+            canImportWbs = !!access && access.permissionLevel === 'write_meta';
+        }
+        if (!canImportWbs) {
+            return res.status(403).json({ error: 'Forbidden: Нет прав на импорт ВБС' });
+        }
 
         const workbook = XLSX.read(req.file.buffer, { type: 'buffer', cellDates: true });
         const sheetName = "Оценка ТРЗ";
@@ -259,9 +285,9 @@ router.post('/import-wbs/:projectId', authMiddleware, upload.single('file'), asy
             return name.replace(/\s+/g, ' ').trim();
         };
 
-        // Gantt chart columns: LW (Jan 2025) to NF (varies)
-        // LW = col 334 (0-indexed), each column = 1 month
-        const GANTT_START_COL = col('LW'); // January 2025
+        // Gantt chart columns: LN (Jan 2025) to NF (varies)
+        // LN = col 325 (0-indexed), each column = 1 month
+        const GANTT_START_COL = col('LN'); // January 2025
         const GANTT_END_COL = col('NF');   // End of Gantt
         const GANTT_START_YEAR = 2025;
         const GANTT_START_MONTH = 0; // January (0-indexed)
@@ -270,14 +296,21 @@ router.post('/import-wbs/:projectId', authMiddleware, upload.single('file'), asy
         const getDatesFromGantt = (row: any[]): { startDate: Date | null, endDate: Date | null } => {
             let firstMonthIdx: number | null = null;
             let lastMonthIdx: number | null = null;
+            const limitCol = col('MW');
 
-            for (let colIdx = GANTT_START_COL; colIdx <= GANTT_END_COL && colIdx < row.length; colIdx++) {
+            for (let colIdx = GANTT_START_COL; colIdx <= limitCol && colIdx < row.length; colIdx++) {
                 const cellVal = row[colIdx];
-                // Check if cell has value 1 (or truthy number)
-                if (cellVal === 1 || cellVal === '1' || (typeof cellVal === 'number' && cellVal > 0)) {
+                const isOne = (cellVal === 1 || cellVal === '1' || (typeof cellVal === 'number' && cellVal > 0));
+
+                if (isOne) {
                     const monthOffset = colIdx - GANTT_START_COL;
-                    if (firstMonthIdx === null) firstMonthIdx = monthOffset;
+                    if (firstMonthIdx === null) {
+                        firstMonthIdx = monthOffset;
+                    }
                     lastMonthIdx = monthOffset;
+                } else if (firstMonthIdx !== null) {
+                    // Stop searching as soon as we hit an empty cell after the start date
+                    break;
                 }
             }
 
@@ -322,7 +355,7 @@ router.post('/import-wbs/:projectId', authMiddleware, upload.single('file'), asy
             { name: 'Аналитик расчеты', cols: ['AP'] },
             { name: 'Аналитик расчеты 2.0', cols: ['BI'] },
             { name: 'Аналитик', cols: ['CE'] },
-            { name: 'Модельер', cols: ['DB'] },
+            { name: 'Модельер', cols: ['DC'] },
             { name: 'Архитектор', cols: ['DL'] },
             { name: 'Бэкенд Py', cols: ['EE'] },
             { name: 'Фуллстек', cols: ['EU'] },
@@ -344,14 +377,28 @@ router.post('/import-wbs/:projectId', authMiddleware, upload.single('file'), asy
             epics: 0,
             epicsReused: 0,
             tasks: 0,
+            tasksUpdated: 0,
             rolesAssigned: 0,
             projectRolesCreated: 0,
             missingRoles: [] as string[],
-            rowsProcessed: 0
+            rowsProcessed: 0,
+            rowsSkippedBySL: 0,
+            versionCreated: null as number | null
         };
         const stageMap = new Map<string, string>(); // name -> id
         const epicMap = new Map<string, string>();  // name -> id
-        const taskNameCounts = new Map<string, number>();
+
+        // Existing tasks keyed by externalKey (concat of first 4 file columns)
+        // so re-import does NOT create duplicates
+        const existingTasksByKey = new Map<string, string>();
+        const existingTasks = await prisma.task.findMany({
+            where: { projectId: actualProjectId },
+            select: { id: true, externalKey: true },
+        });
+        for (const et of existingTasks) {
+            if (et.externalKey) existingTasksByKey.set(et.externalKey, et.id);
+        }
+        console.log(`WBS Import: Found ${existingTasksByKey.size} existing tasks with external keys`);
 
         // Pre-load existing stages and epics for this project
         const existingStages = await prisma.stage.findMany({ where: { projectId: actualProjectId } });
@@ -381,6 +428,14 @@ router.post('/import-wbs/:projectId', authMiddleware, upload.single('file'), asy
             if (colAValue === 'STOP') {
                 console.log(`WBS Import: Encountered STOP at row ${i + 1}, stopping import`);
                 break;
+            }
+
+            // Check if column SL is 1. If not, skip this row
+            const colSLValue = row[col('SL')];
+            const isSLOne = colSLValue === 1 || colSLValue === '1' || (typeof colSLValue === 'number' && Math.round(colSLValue) === 1);
+            if (!isSLOne) {
+                results.rowsSkippedBySL++;
+                continue;
             }
 
             results.rowsProcessed++;
@@ -444,27 +499,33 @@ router.post('/import-wbs/:projectId', authMiddleware, upload.single('file'), asy
             let taskName = String(row[col('E')] || '').trim();
             if (!taskName) {
                 taskName = `unknown (строка ${i + 1})`;
-            } else {
-                const count = taskNameCounts.get(taskName) || 0;
-                taskNameCounts.set(taskName, count + 1);
-                if (count > 0) {
-                    taskName = `${taskName} (строка ${i + 1})`;
-                }
             }
 
             // Get dates from Gantt chart
             const ganttDates = getDatesFromGantt(row);
 
-            // Task start date: from Gantt or default to now
-            const taskStartDate = ganttDates.startDate || new Date();
+            // Task start date logic:
+            // Priority 1: Gantt (first day of the month)
+            // Priority 2: Column L
+            const stageStartColumn = parseExcelDate(row[col('L')]);
+            let taskStartDate: Date;
 
-            // Task release/end date: column M, or from Gantt, or default
-            let taskReleaseDate = parseExcelDate(row[col('M')]);
-            if (!taskReleaseDate && ganttDates.endDate) {
-                taskReleaseDate = ganttDates.endDate;
+            if (ganttDates.startDate) {
+                taskStartDate = ganttDates.startDate;
+            } else {
+                taskStartDate = stageStartColumn || new Date();
             }
-            if (!taskReleaseDate) {
-                taskReleaseDate = new Date();
+
+            // Task release/end date logic:
+            // Priority 1: Gantt (last day of the month)
+            // Priority 2: Column M
+            const releaseDateColumn = parseExcelDate(row[col('M')]);
+            let taskReleaseDate: Date;
+
+            if (ganttDates.endDate) {
+                taskReleaseDate = ganttDates.endDate;
+            } else {
+                taskReleaseDate = releaseDateColumn || new Date();
             }
 
             // Create task
@@ -472,30 +533,58 @@ router.post('/import-wbs/:projectId', authMiddleware, upload.single('file'), asy
             const taskStageId = stageMap.get(stageName);
             const taskEpicId = epicName ? epicMap.get(epicName) : null;
 
-            console.log(`WBS Import Row ${i + 1}: Creating task "${taskName}" with stageId=${taskStageId}, epicId=${taskEpicId}`);
+            // Uniqueness key: concatenation of the first 4 columns (A, B, C, D)
+            const externalKey = [row[col('A')], row[col('B')], row[col('C')], row[col('D')]]
+                .map(v => String(v ?? '').trim())
+                .join('|');
+
+            const taskData = {
+                stageId: taskStageId || undefined,
+                epicId: taskEpicId || undefined,
+                subProject: String(row[col('B')] || '').trim(),
+                result: taskName,
+                workVolume: String(row[col('F')] || '').trim(),
+                value: String(row[col('I')] || '').trim(),
+                complexityGlobal: mapComplexity(row[col('K')]),
+                releaseDate: taskReleaseDate,
+                plannedAcceptanceDate: parseExcelDate(row[col('N')]),
+                sdNumber: String(row[col('Q')] || '').trim(),
+                startDate: taskStartDate,
+            };
+
+            const existingTaskId = existingTasksByKey.get(externalKey);
+            console.log(`WBS Import Row ${i + 1}: Task "${taskName}" externalKey="${externalKey}" existing=${!!existingTaskId}`);
 
             try {
-                task = await prisma.task.create({
-                    data: {
-                        projectId: actualProjectId,
-                        stageId: taskStageId || undefined,
-                        epicId: taskEpicId || undefined,
-                        subProject: String(row[col('B')] || '').trim(),
-                        result: taskName,
-                        workVolume: String(row[col('F')] || '').trim(),
-                        value: String(row[col('I')] || '').trim(),
-                        complexityGlobal: mapComplexity(row[col('K')]),
-                        releaseDate: taskReleaseDate,
-                        plannedAcceptanceDate: parseExcelDate(row[col('N')]),
-                        sdNumber: String(row[col('Q')] || '').trim(),
-                        startDate: taskStartDate,
-                    }
-                });
-                results.tasks++;
-                console.log(`WBS Import Row ${i + 1}: Successfully created task with id ${task.id}, SAVED stageId=${task.stageId}, epicId=${task.epicId}`);
+                if (existingTaskId) {
+                    // Update in place instead of duplicating
+                    task = await prisma.task.update({
+                        where: { id: existingTaskId },
+                        data: taskData,
+                    });
+                    results.tasksUpdated++;
+                    console.log(`WBS Import Row ${i + 1}: Updated existing task id=${task.id}, SAVED stageId=${task.stageId}, epicId=${task.epicId}`);
+                } else {
+                    task = await prisma.task.create({
+                        data: {
+                            projectId: actualProjectId,
+                            externalKey,
+                            ...taskData,
+                        }
+                    });
+                    existingTasksByKey.set(externalKey, task.id);
+                    results.tasks++;
+                    console.log(`WBS Import Row ${i + 1}: Created task with id ${task.id}, SAVED stageId=${task.stageId}, epicId=${task.epicId}`);
+                }
             } catch (taskError: any) {
-                console.error(`WBS Import Row ${i + 1}: Failed to create task:`, taskError.message);
+                console.error(`WBS Import Row ${i + 1}: Failed to upsert task:`, taskError.message);
                 continue;
+            }
+
+            // Refresh role estimates / assignments for updated tasks
+            if (existingTaskId) {
+                await prisma.taskRoleEstimate.deleteMany({ where: { taskId: task.id } });
+                await prisma.taskAssignment.deleteMany({ where: { taskId: task.id } });
             }
 
             // 4. Role Estimates
@@ -616,21 +705,239 @@ router.post('/import-wbs/:projectId', authMiddleware, upload.single('file'), asy
             }
         }
 
+        // Create WBS version snapshot from the imported state and make it ACTUAL
+        try {
+            const createdVersion = await createWbsVersion(actualProjectId, 'import', req.file?.originalname || null);
+            await prisma.project.update({
+                where: { id: actualProjectId },
+                data: { actualVersionId: createdVersion.id },
+            });
+            results.versionCreated = createdVersion.version;
+            console.log(`WBS Import: Version v${createdVersion.version} created and set as actual`);
+        } catch (verError: any) {
+            console.error('WBS Import: Failed to create version snapshot:', verError.message);
+        }
+
         // Log final summary
         console.log(`WBS Import completed for project ${projectId}:`);
         console.log(`  - Rows processed: ${results.rowsProcessed}`);
+        console.log(`  - Rows skipped by SL: ${results.rowsSkippedBySL}`);
         console.log(`  - Stages created: ${results.stages}, reused: ${results.stagesReused}`);
         console.log(`  - Epics created: ${results.epics}, reused: ${results.epicsReused}`);
-        console.log(`  - Tasks created: ${results.tasks}`);
+        console.log(`  - Tasks created: ${results.tasks}, updated: ${results.tasksUpdated}`);
         console.log(`  - Role estimates: ${results.rolesAssigned}`);
         console.log(`  - Project roles: ${results.projectRolesCreated}`);
         if (results.missingRoles.length > 0) {
             console.log(`  - Missing roles: ${results.missingRoles.join(', ')}`);
         }
+        await logAction(req, AuditActions.IMPORT_WBS, 'project', actualProjectId, {
+            file: req.file?.originalname,
+            rowsProcessed: results.rowsProcessed,
+            tasksCreated: results.tasks,
+            tasksUpdated: results.tasksUpdated,
+            stagesCreated: results.stages,
+            epicsCreated: results.epics,
+            rolesAssigned: results.rolesAssigned,
+            versionCreated: (results as any).versionCreated ?? null,
+        });
+
         res.json({ message: 'WBS Import completed', results });
     } catch (error: any) {
         console.error('WBS Import error:', error);
         res.status(500).json({ error: error.message || 'Import failed' });
+    }
+});
+
+// ==================== УПРАВЛЕНИЕ ПОЛЬЗОВАТЕЛЯМИ (только админ) ====================
+
+const ALLOWED_ROLES = ['ADMIN', 'MP', 'RIP', 'GIP', 'USER'];
+
+// GET /api/admin/users
+router.get('/users', authMiddleware, async (req: AuthRequest, res: Response) => {
+    try {
+        if (!isAdmin(req.user)) return res.status(403).json({ error: 'Forbidden' });
+
+        const users = await prisma.user.findMany({
+            select: {
+                id: true,
+                login: true,
+                role: true,
+                isSuperadmin: true,
+                canEditProjectList: true,
+                canEditEmployeeList: true,
+                createdAt: true,
+            },
+            orderBy: { login: 'asc' },
+        });
+        res.json(users);
+    } catch (error) {
+        console.error('List users error:', error);
+        res.status(500).json({ error: 'Failed to fetch users' });
+    }
+});
+
+// POST /api/admin/users { login, password, role }
+router.post('/users', authMiddleware, async (req: AuthRequest, res: Response) => {
+    try {
+        if (!isAdmin(req.user)) return res.status(403).json({ error: 'Forbidden' });
+
+        const { login, password, role } = req.body;
+        if (!login || !password) {
+            return res.status(400).json({ error: 'login and password are required' });
+        }
+        const systemRole = role && ALLOWED_ROLES.includes(role) ? role : 'USER';
+
+        const existing = await prisma.user.findUnique({ where: { login } });
+        if (existing) return res.status(409).json({ error: 'Пользователь с таким логином уже существует' });
+
+        const passwordHash = await bcrypt.hash(password, 10);
+        const user = await prisma.user.create({
+            data: {
+                login,
+                passwordHash,
+                role: systemRole as any,
+                isSuperadmin: systemRole === 'ADMIN',
+            },
+            select: {
+                id: true, login: true, role: true, isSuperadmin: true,
+                canEditProjectList: true, canEditEmployeeList: true, createdAt: true,
+            },
+        });
+
+        await logAction(req, AuditActions.USER_CREATE, 'user', user.id, { login, role: systemRole });
+        res.status(201).json(user);
+    } catch (error) {
+        console.error('Create user error:', error);
+        res.status(500).json({ error: 'Failed to create user' });
+    }
+});
+
+// PUT /api/admin/users/:id { login?, password?, role? }
+router.put('/users/:id', authMiddleware, async (req: AuthRequest, res: Response) => {
+    try {
+        if (!isAdmin(req.user)) return res.status(403).json({ error: 'Forbidden' });
+
+        const target = await prisma.user.findUnique({ where: { id: req.params.id } });
+        if (!target) return res.status(404).json({ error: 'User not found' });
+
+        const { login, password, role } = req.body;
+        const data: any = {};
+
+        if (login !== undefined) data.login = login;
+        if (password) data.passwordHash = await bcrypt.hash(password, 10);
+        if (role !== undefined) {
+            if (!ALLOWED_ROLES.includes(role)) {
+                return res.status(400).json({ error: `role must be one of: ${ALLOWED_ROLES.join(', ')}` });
+            }
+            // Нельзя разжаловать последнего администратора
+            if (
+                (target.role === 'ADMIN' || target.isSuperadmin) &&
+                role !== 'ADMIN'
+            ) {
+                const adminsCount = await prisma.user.count({
+                    where: { OR: [{ role: 'ADMIN' }, { isSuperadmin: true }] },
+                });
+                if (adminsCount <= 1) {
+                    return res.status(400).json({ error: 'Нельзя снять роль с последнего администратора' });
+                }
+            }
+            data.role = role;
+            // Синхронизируем флаг совместимости со старой моделью
+            data.isSuperadmin = role === 'ADMIN';
+        }
+
+        const user = await prisma.user.update({
+            where: { id: req.params.id },
+            data,
+            select: {
+                id: true, login: true, role: true, isSuperadmin: true,
+                canEditProjectList: true, canEditEmployeeList: true, createdAt: true,
+            },
+        });
+
+        await logAction(req, AuditActions.USER_UPDATE, 'user', user.id, {
+            login: user.login,
+            roleChangedTo: role ?? undefined,
+            passwordChanged: !!password,
+        });
+        res.json(user);
+    } catch (error) {
+        console.error('Update user error:', error);
+        res.status(500).json({ error: 'Failed to update user' });
+    }
+});
+
+// DELETE /api/admin/users/:id
+router.delete('/users/:id', authMiddleware, async (req: AuthRequest, res: Response) => {
+    try {
+        if (!isAdmin(req.user)) return res.status(403).json({ error: 'Forbidden' });
+
+        if (req.params.id === req.user?.id) {
+            return res.status(400).json({ error: 'Нельзя удалить собственную учётную запись' });
+        }
+
+        const target = await prisma.user.findUnique({ where: { id: req.params.id } });
+        if (!target) return res.status(404).json({ error: 'User not found' });
+
+        // Нельзя удалить последнего администратора
+        if (target.role === 'ADMIN' || target.isSuperadmin) {
+            const adminsCount = await prisma.user.count({
+                where: { OR: [{ role: 'ADMIN' }, { isSuperadmin: true }] },
+            });
+            if (adminsCount <= 1) {
+                return res.status(400).json({ error: 'Нельзя удалить последнего администратора' });
+            }
+        }
+
+        await prisma.user.delete({ where: { id: req.params.id } });
+        await logAction(req, AuditActions.USER_DELETE, 'user', req.params.id, { login: target.login });
+        res.status(204).send();
+    } catch (error) {
+        console.error('Delete user error:', error);
+        res.status(500).json({ error: 'Failed to delete user' });
+    }
+});
+
+// ==================== ЖУРНАЛ ДЕЙСТВИЙ ПОЛЬЗОВАТЕЛЕЙ (только админ) ====================
+
+// GET /api/admin/audit-logs?page=1&limit=50&userId=&action=&entityType=&dateFrom=&dateTo=
+router.get('/audit-logs', authMiddleware, async (req: AuthRequest, res: Response) => {
+    try {
+        if (!isAdmin(req.user)) return res.status(403).json({ error: 'Forbidden' });
+
+        const page = Math.max(1, parseInt(req.query.page as string) || 1);
+        const limit = Math.min(200, Math.max(1, parseInt(req.query.limit as string) || 50));
+        const { userId, action, entityType, entityId, dateFrom, dateTo } = req.query;
+
+        const where: any = {};
+        if (userId) where.userId = userId;
+        if (action) where.action = action;
+        if (entityType) where.entityType = entityType;
+        if (entityId) where.entityId = entityId;
+        if (dateFrom || dateTo) {
+            where.createdAt = {};
+            if (dateFrom) where.createdAt.gte = new Date(String(dateFrom));
+            if (dateTo) {
+                const to = new Date(String(dateTo));
+                to.setHours(23, 59, 59, 999);
+                where.createdAt.lte = to;
+            }
+        }
+
+        const [total, logs] = await Promise.all([
+            prisma.auditLog.count({ where }),
+            prisma.auditLog.findMany({
+                where,
+                orderBy: { createdAt: 'desc' },
+                skip: (page - 1) * limit,
+                take: limit,
+            }),
+        ]);
+
+        res.json({ total, page, limit, items: logs });
+    } catch (error) {
+        console.error('Audit logs error:', error);
+        res.status(500).json({ error: 'Failed to fetch audit logs' });
     }
 });
 

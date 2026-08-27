@@ -1,0 +1,15 @@
+# 1. Сначала подключаемся к стандартной БД 'postgres' под админом 'postgres',
+# чтобы создать нашего основного 'владельца' всей системы:
+
+psql -U admin -d postgres -c "CREATE USER rp_user WITH PASSWORD 'rp_password';"
+
+# 2. Теперь создаем основную базу данных, указывая владельцем rp_user:
+
+psql -U admin -d postgres -c "CREATE DATABASE rp_db OWNER rp_user;"
+
+# ---
+# Если вы хотите создать ЕЩЕ ОДНУ новую БД и НОВОГО пользователя (например, для другого проекта),
+# то команды будут такими (замените NEW_... на свои значения):
+
+# psql -U postgres -d postgres -c "CREATE USER NEW_USER WITH PASSWORD 'NEW_PASSWORD';"
+# psql -U postgres -d postgres -c "CREATE DATABASE NEW_DATABASE OWNER NEW_USER;"

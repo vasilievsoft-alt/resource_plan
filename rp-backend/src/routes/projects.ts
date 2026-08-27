@@ -1,9 +1,14 @@
 import { Router, Response } from 'express';
 import prisma from '../db';
-import { authMiddleware, AuthRequest } from '../middleware/auth';
+import { authMiddleware, AuthRequest, isAdmin, isMP } from '../middleware/auth';
+import wbsVersionsRouter from './wbs-versions';
+import { logAction, AuditActions } from '../services/audit';
 
 const router = Router();
 // Prisma is imported from db.ts
+
+// Nested resource: versions of project WBS
+router.use('/:id/wbs-versions', wbsVersionsRouter);
 
 // GET /api/projects
 router.get('/', async (req, res) => {
@@ -71,11 +76,11 @@ router.get('/:id/wbs', async (req, res) => {
     }
 });
 
-// POST /api/projects (Requires canEditProjectList)
+// POST /api/projects (Только админ)
 router.post('/', authMiddleware, async (req: AuthRequest, res: Response) => {
     try {
-        if (!req.user?.isSuperadmin && !req.user?.canEditProjectList) {
-            return res.status(403).json({ error: 'Forbidden: No permission to create projects' });
+        if (!isAdmin(req.user)) {
+            return res.status(403).json({ error: 'Forbidden: Только администратор может создавать проекты' });
         }
 
         const { name, contractCode, stages, roleIds, hourRate } = req.body;
@@ -102,6 +107,8 @@ router.post('/', authMiddleware, async (req: AuthRequest, res: Response) => {
             },
             include: { stages: true, projectRoles: { include: { role: true } } },
         });
+
+        await logAction(req, AuditActions.PROJECT_CREATE, 'project', project.id, { name, contractCode });
         res.status(201).json(project);
     } catch (error) {
         console.error('Create project error:', error);
@@ -109,19 +116,21 @@ router.post('/', authMiddleware, async (req: AuthRequest, res: Response) => {
     }
 });
 
-// PUT /api/projects/:id
+// PUT /api/projects/:id (Админ или МП — редактирование данных проекта)
 router.put('/:id', authMiddleware, async (req: AuthRequest, res: Response) => {
     try {
-        // Check permissions: superadmin OR canEditProjectList OR has write_meta access to this project
-        const hasAccess = req.user?.isSuperadmin || req.user?.canEditProjectList;
+        // Проверка прав: админ, МП или write_meta доступ к этому проекту
+        let hasAccess = isMP(req.user);
 
         if (!hasAccess) {
             const access = await prisma.projectAccess.findUnique({
                 where: { userId_projectId: { userId: req.user!.id, projectId: req.params.id } },
             });
-            if (!access || access.permissionLevel !== 'write_meta') {
-                return res.status(403).json({ error: 'Forbidden' });
-            }
+            hasAccess = !!access && access.permissionLevel === 'write_meta';
+        }
+
+        if (!hasAccess) {
+            return res.status(403).json({ error: 'Forbidden' });
         }
 
         const { name, contractCode, stages, roleIds, hourRate } = req.body;
@@ -206,6 +215,14 @@ router.put('/:id', authMiddleware, async (req: AuthRequest, res: Response) => {
             include: { stages: true, projectRoles: { include: { role: true } } },
         });
 
+        await logAction(req, AuditActions.PROJECT_UPDATE, 'project', req.params.id, {
+            name,
+            contractCode,
+            hourRate,
+            stagesChanged: !!(stages && Array.isArray(stages)),
+            rolesChanged: !!(roleIds && Array.isArray(roleIds)),
+        });
+
         res.json(updatedProject);
     } catch (error) {
         console.error('Update project error:', error);
@@ -213,14 +230,15 @@ router.put('/:id', authMiddleware, async (req: AuthRequest, res: Response) => {
     }
 });
 
-// DELETE /api/projects/:id
+// DELETE /api/projects/:id (Только админ)
 router.delete('/:id', authMiddleware, async (req: AuthRequest, res: Response) => {
     try {
-        if (!req.user?.isSuperadmin && !req.user?.canEditProjectList) {
-            return res.status(403).json({ error: 'Forbidden' });
+        if (!isAdmin(req.user)) {
+            return res.status(403).json({ error: 'Forbidden: Только администратор может удалять проекты' });
         }
 
         await prisma.project.delete({ where: { id: req.params.id } });
+        await logAction(req, AuditActions.PROJECT_DELETE, 'project', req.params.id);
         res.status(204).send();
     } catch (error) {
         res.status(500).json({ error: 'Failed to delete project' });

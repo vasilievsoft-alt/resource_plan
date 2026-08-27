@@ -1,9 +1,10 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
-import { authApi } from '../api/client';
+import { authApi, SystemRole } from '../api/client';
 
-interface User {
+export interface User {
     id: string;
     login: string;
+    role?: SystemRole;
     isSuperadmin: boolean;
     canEditProjectList: boolean;
     canEditEmployeeList: boolean;
@@ -11,11 +12,33 @@ interface User {
     departmentAccess?: any[];
 }
 
+// Ролевая модель:
+//  ADMIN — администратор, может всё
+//  MP    — менеджер проекта (МП): редактирование данных проекта
+//  RIP   — РИП: редактирование загрузки сотрудников и ВБС
+//  GIP   — ГИП: редактирование только ВБС
+//  USER  — только просмотр
+export const ROLE_LABELS: Record<string, string> = {
+    ADMIN: 'Администратор',
+    MP: 'МП',
+    RIP: 'РИП',
+    GIP: 'ГИП',
+    USER: 'Наблюдатель',
+};
+
 interface AuthContextType {
     user: User | null;
     token: string | null;
     isAuthenticated: boolean;
     isLoading: boolean;
+    isAdmin: boolean;
+    roleLabel: string;
+    // МП: редактирование данных проекта
+    canEditProjectData: boolean;
+    // РИП: редактирование загрузки сотрудников
+    canEditAllocations: boolean;
+    // РИП + ГИП: редактирование ВБС
+    canEditWbs: boolean;
     login: (loginStr: string, password: string) => Promise<boolean>;
     logout: () => void;
     hasProjectAccess: (projectId: string, level?: string) => boolean;
@@ -23,6 +46,20 @@ interface AuthContextType {
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
+
+const computePermissions = (user: User | null) => {
+    const isAdminUser = !!user && (user.isSuperadmin || user.role === 'ADMIN');
+    const role = user?.role ?? 'USER';
+    return {
+        isAdmin: isAdminUser,
+        // МП (или админ). Устаревший флаг canEditProjectList тоже даёт доступ для совместимости
+        canEditProjectData: isAdminUser || role === 'MP' || !!user?.canEditProjectList,
+        // РИП (или админ)
+        canEditAllocations: isAdminUser || role === 'RIP',
+        // РИП + ГИП (или админ)
+        canEditWbs: isAdminUser || role === 'RIP' || role === 'GIP',
+    };
+};
 
 export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
     const [user, setUser] = useState<User | null>(null);
@@ -78,9 +115,11 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         localStorage.removeItem('user');
     };
 
+    const perms = computePermissions(user);
+
     const hasProjectAccess = (projectId: string, level = 'read'): boolean => {
         if (!user) return false;
-        if (user.isSuperadmin) return true;
+        if (perms.canEditProjectData || perms.canEditWbs) return true;
         const access = user.projectAccess?.find((a: any) => a.projectId === projectId);
         if (!access) return false;
         if (level === 'read') return true;
@@ -89,7 +128,8 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     const hasDepartmentAccess = (departmentId: string, level = 'read'): boolean => {
         if (!user) return false;
-        if (user.isSuperadmin) return true;
+        if (perms.isAdmin) return true;
+        if (perms.canEditAllocations) return true;
         const access = user.departmentAccess?.find((a: any) => a.departmentId === departmentId);
         if (!access) return false;
         if (level === 'read') return true;
@@ -102,6 +142,8 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             token,
             isAuthenticated: !!token,
             isLoading,
+            ...perms,
+            roleLabel: ROLE_LABELS[user?.role ?? ''] ?? (user?.isSuperadmin ? 'Администратор' : 'Пользователь'),
             login,
             logout,
             hasProjectAccess,

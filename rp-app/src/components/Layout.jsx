@@ -5,7 +5,7 @@ import { LayoutDashboard, Users, Briefcase, GitPullRequest, Layers, LogOut, User
 import { useAuth } from '../context/AuthContext';
 
 const Layout = () => {
-    const { user, logout } = useAuth();
+    const { user, logout, isAdmin, roleLabel } = useAuth();
     const [collapsed, setCollapsed] = useState(false);
 
     const navItems = [
@@ -16,7 +16,8 @@ const Layout = () => {
         { to: '/wbs', icon: <GitPullRequest size={20} />, label: 'WBS & Задачи' },
     ];
 
-    if (user?.isSuperadmin) {
+    // Раздел администрирования доступен только админу
+    if (isAdmin) {
         navItems.push({ to: '/admin', icon: <Shield size={20} />, label: 'Администрирование' });
     }
 
@@ -117,7 +118,7 @@ const Layout = () => {
                             <div style={{ overflow: 'hidden' }}>
                                 <div style={{ fontWeight: '600', fontSize: '0.9rem', whiteSpace: 'nowrap', textOverflow: 'ellipsis', overflow: 'hidden' }}>{user?.login || 'User'}</div>
                                 <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)' }}>
-                                    {user?.isSuperadmin ? 'Admin' : 'User'}
+                                    {roleLabel}
                                 </div>
                             </div>
                         </div>

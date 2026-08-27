@@ -1,11 +1,14 @@
 import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import { useData } from '../context/DataContext';
-import { epicsApi } from '../api/client';
-import { Plus, Edit2, LayoutList, Calendar as CalendarIcon, ChevronDown, ChevronRight, X, Trash2, ExternalLink, Settings2, ArrowUp, ArrowDown, ChevronLeft, Search, Filter, BarChart2 } from 'lucide-react';
-import { addDays } from 'date-fns';
+import { useAuth } from '../context/AuthContext';
+import { epicsApi, wbsVersionsApi, kaitenApi } from '../api/client';
+import { Plus, Edit2, LayoutList, Calendar as CalendarIcon, ChevronDown, ChevronRight, X, Trash2, ExternalLink, Settings2, ArrowUp, ArrowDown, ChevronLeft, Search, Filter, BarChart2, History, Eye, RotateCcw, Clock } from 'lucide-react';
+import { addDays, format as formatDateFns } from 'date-fns';
 
-import { Gantt, ViewMode } from 'gantt-task-react';
-import "gantt-task-react/dist/index.css";
+import WBSGantt from '../components/WBSGantt';
+
+// Цвет меток Kaiten (совпадает с Departments)
+const FACT_COLOR = '#f59e0b';
 
 // --- Role Section Component ---
 const RoleSection = ({ roleId, roleName, color, isExpanded, onHeaderClick, effort, complexity, date, description, assignments, employees, onAddAssignment, onUpdateAssignment, onRemoveAssignment, onEffortChange, onComplexityChange, onDateChange, onDescriptionChange }) => {
@@ -86,10 +89,11 @@ const ROLE_COLORS = [
 ];
 
 const WBS = () => {
-    const { projects, tasks, addTask, updateTask, deleteTask, employees, roles, loadProjectTasks, useApi } = useData();
+    const { projects, tasks, addTask, updateTask, deleteTask, employees, roles, loadProjectTasks, reloadProject, useApi } = useData();
+    // Ролевая модель: ВБС редактируют админ, РИП и ГИП
+    const { canEditWbs } = useAuth();
     const [selectedProjectId, setSelectedProjectId] = useState(projects[0]?.id);
     const [viewMode, setViewMode] = useState('TABLE');
-    const [ganttViewMode, setGanttViewMode] = useState(ViewMode.Month);
     const [isEditing, setIsEditing] = useState(false);
     const [currentTask, setCurrentTask] = useState(null);
     const [expandedGroups, setExpandedGroups] = useState({});
@@ -100,6 +104,18 @@ const WBS = () => {
     const [editingEpic, setEditingEpic] = useState(null); // { id, name, kaitenId }
     const [newEpic, setNewEpic] = useState({ name: '', kaitenId: '' });
     const [showDashboard, setShowDashboard] = useState(false);
+
+    // WBS Versions State
+    const [wbsVersions, setWbsVersions] = useState([]);
+    const [actualVersionId, setActualVersionId] = useState(null);
+    const [viewingVersion, setViewingVersion] = useState(null); // full record incl. data snapshot
+    const [showVersionsModal, setShowVersionsModal] = useState(false);
+
+    // Kaiten integration state
+    const [kaitenSettings, setKaitenSettings] = useState({ enabled: false, baseUrl: null });
+    useEffect(() => {
+        kaitenApi.getSettings().then(setKaitenSettings).catch(() => {});
+    }, []);
 
     // --- Table Configuration ---
     const selectedProject = projects.find(p => p.id === selectedProjectId);
@@ -199,12 +215,59 @@ const WBS = () => {
     // Initial Load
     useEffect(() => {
         if (selectedProjectId) {
+            setViewingVersion(null);
             if (useApi) {
                 loadProjectTasks(selectedProjectId);
                 epicsApi.getAll(selectedProjectId).then(setEpics).catch(console.error);
             }
         }
     }, [selectedProjectId, useApi, loadProjectTasks]);
+
+    // --- WBS Versions ---
+    const loadVersions = useCallback(async () => {
+        if (!useApi || !selectedProjectId) return;
+        try {
+            const res = await wbsVersionsApi.list(selectedProjectId);
+            setWbsVersions(res.versions || []);
+            setActualVersionId(res.actualVersionId);
+        } catch (err) {
+            console.error('Failed to load WBS versions:', err);
+        }
+    }, [selectedProjectId, useApi]);
+
+    useEffect(() => { loadVersions(); }, [loadVersions]);
+
+    const handleCreateVersion = async () => {
+        const label = prompt('Название версии (необязательно):');
+        try {
+            await wbsVersionsApi.create(selectedProjectId, label || undefined);
+            await loadVersions();
+        } catch (err) {
+            alert('Ошибка создания версии: ' + err.message);
+        }
+    };
+
+    const openVersionPreview = async (v) => {
+        try {
+            const rec = await wbsVersionsApi.getData(selectedProjectId, v.id);
+            setViewingVersion(rec);
+            setShowVersionsModal(false);
+            setCurrentPage(1);
+        } catch (err) {
+            alert('Ошибка загрузки версии: ' + err.message);
+        }
+    };
+
+    const handleSetActual = async (versionId) => {
+        if (!confirm('Сделать эту версию актуальной? Текущий состав задач проекта будет заменён содержимым выбранной версии.')) return;
+        try {
+            await wbsVersionsApi.setActual(selectedProjectId, versionId);
+            setViewingVersion(null);
+            await Promise.all([loadVersions(), reloadProject(selectedProjectId)]);
+        } catch (err) {
+            alert('Ошибка назначения версии: ' + err.message);
+        }
+    };
 
     // --- Form State ---
     const initialFormState = useMemo(() => ({
@@ -227,7 +290,9 @@ const WBS = () => {
         workVolume: '',
         subProject: '',
         plannedAcceptanceDate: '',
-        sdNumber: ''
+        sdNumber: '',
+        kaitenCard: '',
+        kaitenSyncedAt: null
     }), [selectedProjectId, projectStages]);
 
     const [formData, setFormData] = useState(initialFormState);
@@ -301,9 +366,32 @@ const WBS = () => {
         setColumns(newCols);
     };
 
+    // --- Preview of an OLD version (read-only, built from snapshot) ---
+    const isViewingOld = !!viewingVersion;
+    const previewTasks = useMemo(() => {
+        const d = viewingVersion?.data;
+        if (!d) return [];
+        const stageById = new Map((d.stages || []).map(s => [s.id, s]));
+        const epicById = new Map((d.epics || []).map(e => [e.id, e]));
+        return (d.tasks || []).map(t => ({
+            ...t,
+            id: `snap-${t.id}`,
+            projectId: selectedProjectId,
+            stage: t.stageId ? stageById.get(t.stageId) : null,
+            epicId: t.epicId || null,
+            assignments: [],
+            estimatedCost: t.estimatedCost ?? 0,
+            statusPercent: t.statusPercent || 0,
+            complexityGlobal: t.complexityGlobal || 1,
+        }));
+    }, [viewingVersion, selectedProjectId]);
+
+    // Tasks to display: live tasks (actual version) or snapshot preview
+    const displayTasks = isViewingOld ? previewTasks : projectTasks;
+
     // --- Filtering, Sorting, Pagination Logic ---
     const processedTasks = useMemo(() => {
-        let result = [...projectTasks];
+        let result = [...displayTasks];
 
         // Apply Filters
         Object.keys(filters).forEach(colId => {
@@ -368,24 +456,9 @@ const WBS = () => {
         }
 
         return result;
-    }, [projectTasks, filters, sort, epics]);
+    }, [displayTasks, filters, sort, epics]);
 
-    // --- Gantt Data ---
-    const ganttTasks = useMemo(() => {
-        return processedTasks
-            .filter(t => t.startDate && t.releaseDate)
-            .map(t => ({
-                start: new Date(t.startDate),
-                end: new Date(t.releaseDate),
-                name: t.result || 'Unnamed Task',
-                id: t.id,
-                type: 'task',
-                progress: t.statusPercent || 0,
-                isDisabled: false,
-                styles: { progressColor: 'var(--accent-primary)', progressSelectedColor: 'var(--accent-primary)' }
-            }));
-    }, [processedTasks]);
-
+    // --- Pagination ---
     const paginatedTasks = useMemo(() => {
         const start = (currentPage - 1) * pageSize;
         return processedTasks.slice(start, start + pageSize);
@@ -456,6 +529,7 @@ const WBS = () => {
             subProject: data.subProject || null,
             plannedAcceptanceDate: data.plannedAcceptanceDate || null,
             sdNumber: data.sdNumber || null,
+            kaitenCard: data.kaitenCard ?? '',
         };
     };
 
@@ -506,7 +580,9 @@ const WBS = () => {
             workVolume: apiTask.workVolume || '',
             subProject: apiTask.subProject || '',
             plannedAcceptanceDate: formatDate(apiTask.plannedAcceptanceDate),
-            sdNumber: apiTask.sdNumber || ''
+            sdNumber: apiTask.sdNumber || '',
+            kaitenCard: apiTask.kaitenUrl || (apiTask.kaitenCardId ? String(apiTask.kaitenCardId) : ''),
+            kaitenSyncedAt: apiTask.kaitenSyncedAt || null
         };
     };
 
@@ -618,10 +694,100 @@ const WBS = () => {
                     <button className="btn btn-secondary" onClick={() => setShowDashboard(true)}>
                         <BarChart2 size={18} style={{ marginRight: '0.5rem' }} /> Дашборд
                     </button>
+                    {useApi && (
+                        <button className="btn btn-secondary" onClick={() => setShowVersionsModal(true)}>
+                            <History size={18} style={{ marginRight: '0.5rem' }} />
+                            Версии{wbsVersions.length > 0 ? ` (${wbsVersions.length})` : ''}
+                        </button>
+                    )}
                     <button className="btn btn-secondary" onClick={() => setIsManagingEpics(true)}>Эпики</button>
-                    <button className="btn btn-primary" onClick={startNew}><Plus size={18} style={{ marginRight: '0.5rem' }} /> Задача</button>
+                    {canEditWbs && (
+                        <button className="btn btn-primary" onClick={startNew}><Plus size={18} style={{ marginRight: '0.5rem' }} /> Задача</button>
+                    )}
                 </div>
             </div>
+
+            {/* Viewing old version banner */}
+            {isViewingOld && (
+                <div style={{
+                    marginBottom: '1rem',
+                    padding: '0.75rem 1rem',
+                    background: 'rgba(245, 158, 11, 0.08)',
+                    border: '1px solid rgba(245, 158, 11, 0.35)',
+                    borderRadius: '10px',
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: '1rem',
+                    flexWrap: 'wrap'
+                }}>
+                    <span style={{ color: 'var(--accent-warning)', fontWeight: 600, fontSize: '0.9rem' }}>
+                        <Eye size={15} style={{ marginRight: '0.5rem', verticalAlign: '-2px' }} />
+                        Просмотр версии v{viewingVersion.version}{viewingVersion.label ? ` — ${viewingVersion.label}` : ''} (только чтение)
+                    </span>
+                    <div style={{ display: 'flex', gap: '0.5rem' }}>
+                        {canEditWbs && viewingVersion.id !== actualVersionId && (
+                            <button className="btn btn-primary" onClick={() => handleSetActual(viewingVersion.id)}>
+                                <RotateCcw size={16} style={{ marginRight: '0.5rem' }} /> Сделать актуальной
+                            </button>
+                        )}
+                        <button className="btn btn-secondary" onClick={() => { setViewingVersion(null); setCurrentPage(1); }}>
+                            Вернуться к актуальной
+                        </button>
+                    </div>
+                </div>
+            )}
+
+            {/* Versions Modal */}
+            {showVersionsModal && (
+                <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, background: 'rgba(0,0,0,0.8)', backdropFilter: 'blur(8px)', zIndex: 2000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
+                    <div className="card" style={{ width: '100%', maxWidth: '640px', border: '1px solid var(--accent-primary)', maxHeight: '90vh', overflowY: 'auto' }}>
+                        <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '1rem', alignItems: 'center' }}>
+                            <h3 style={{ margin: 0 }}>Версии WBS проекта</h3>
+                            <button onClick={() => setShowVersionsModal(false)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-secondary)' }}><X size={24} /></button>
+                        </div>
+                        <p style={{ fontSize: '0.85rem', color: 'var(--text-secondary)', marginBottom: '1rem' }}>
+                            Актуальная версия определяет текущий состав задач и загрузку сотрудников. Она не обязана быть последней.
+                        </p>
+                        <ul style={{ listStyle: 'none', padding: 0, margin: 0 }}>
+                            {wbsVersions.length === 0 && (
+                                <li style={{ padding: '1rem', color: 'var(--text-disabled)', textAlign: 'center' }}>Версий пока нет</li>
+                            )}
+                            {wbsVersions.map(v => (
+                                <li key={v.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '0.75rem', borderBottom: '1px solid var(--border-color)', gap: '1rem' }}>
+                                    <div style={{ flex: 1 }}>
+                                        <div style={{ fontWeight: 600 }}>
+                                            v{v.version}
+                                            {v.id === actualVersionId && (
+                                                <span className="badge badge-green" style={{ marginLeft: '0.5rem' }}>Актуальная</span>
+                                            )}
+                                            {v.source === 'import' && <span className="badge badge-blue" style={{ marginLeft: '0.4rem' }}>импорт</span>}
+                                        </div>
+                                        <small style={{ color: 'var(--text-secondary)' }}>
+                                            {v.label || 'Без названия'} · {formatDateFns(new Date(v.createdAt), 'dd.MM.yyyy HH:mm')}
+                                        </small>
+                                    </div>
+                                    <div style={{ display: 'flex', gap: '0.5rem' }}>
+                                        <button className="btn btn-secondary" style={{ padding: '0.25rem 0.6rem', fontSize: '0.8rem' }} title="Просмотреть" onClick={() => openVersionPreview(v)}>
+                                            <Eye size={15} />
+                                        </button>
+                                        {canEditWbs && v.id !== actualVersionId && (
+                                            <button className="btn btn-secondary" style={{ padding: '0.25rem 0.6rem', fontSize: '0.8rem' }} title="Сделать актуальной" onClick={() => handleSetActual(v.id)}>
+                                                <RotateCcw size={15} />
+                                            </button>
+                                        )}
+                                    </div>
+                                </li>
+                            ))}
+                        </ul>
+                        {canEditWbs && (
+                            <button className="btn btn-primary" style={{ width: '100%', marginTop: '1rem' }} onClick={handleCreateVersion}>
+                                <Plus size={16} style={{ marginRight: '0.5rem' }} /> Зафиксировать текущее состояние как новую версию
+                            </button>
+                        )}
+                    </div>
+                </div>
+            )}
 
             {/* Project Info */}
             <div style={{ marginBottom: '1rem', display: 'flex', gap: '1rem', flexWrap: 'wrap' }}>
@@ -640,21 +806,23 @@ const WBS = () => {
                             <button onClick={() => { setIsManagingEpics(false); setEditingEpic(null); }} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-secondary)' }}><X size={24} /></button>
                         </div>
 
-                        <div style={{ background: 'var(--bg-secondary)', padding: '1rem', borderRadius: '8px', marginBottom: '1.5rem' }}>
-                            <h4 style={{ marginTop: 0, marginBottom: '0.75rem', fontSize: '0.9rem' }}>{editingEpic ? 'Редактировать эпик' : 'Добавить новый эпик'}</h4>
-                            <div style={{ display: 'flex', gap: '0.75rem', flexDirection: 'column' }}>
-                                <div style={{ display: 'flex', gap: '0.75rem' }}>
-                                    <input placeholder="Название эпика" value={editingEpic ? editingEpic.name : newEpic.name} onChange={e => editingEpic ? setEditingEpic({ ...editingEpic, name: e.target.value }) : setNewEpic({ ...newEpic, name: e.target.value })} style={{ flex: 1 }} />
-                                    <input placeholder="Kaiten ID" value={editingEpic ? editingEpic.kaitenId || '' : newEpic.kaitenId || ''} onChange={e => editingEpic ? setEditingEpic({ ...editingEpic, kaitenId: e.target.value }) : setNewEpic({ ...newEpic, kaitenId: e.target.value })} style={{ width: '120px' }} />
-                                </div>
-                                <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'flex-end' }}>
-                                    {editingEpic && <button className="btn btn-secondary" onClick={() => setEditingEpic(null)}>Отмена</button>}
-                                    <button className="btn btn-primary" onClick={editingEpic ? handleUpdateEpic : handleAddEpic}>
-                                        {editingEpic ? 'Сохранить изменения' : 'Добавить'}
-                                    </button>
+                        {canEditWbs && (
+                            <div style={{ background: 'var(--bg-secondary)', padding: '1rem', borderRadius: '8px', marginBottom: '1.5rem' }}>
+                                <h4 style={{ marginTop: 0, marginBottom: '0.75rem', fontSize: '0.9rem' }}>{editingEpic ? 'Редактировать эпик' : 'Добавить новый эпик'}</h4>
+                                <div style={{ display: 'flex', gap: '0.75rem', flexDirection: 'column' }}>
+                                    <div style={{ display: 'flex', gap: '0.75rem' }}>
+                                        <input placeholder="Название эпика" value={editingEpic ? editingEpic.name : newEpic.name} onChange={e => editingEpic ? setEditingEpic({ ...editingEpic, name: e.target.value }) : setNewEpic({ ...newEpic, name: e.target.value })} style={{ flex: 1 }} />
+                                        <input placeholder="Kaiten ID" value={editingEpic ? editingEpic.kaitenId || '' : newEpic.kaitenId || ''} onChange={e => editingEpic ? setEditingEpic({ ...editingEpic, kaitenId: e.target.value }) : setNewEpic({ ...newEpic, kaitenId: e.target.value })} style={{ width: '120px' }} />
+                                    </div>
+                                    <div style={{ display: 'flex', gap: '0.5rem', justifyContent: 'flex-end' }}>
+                                        {editingEpic && <button className="btn btn-secondary" onClick={() => setEditingEpic(null)}>Отмена</button>}
+                                        <button className="btn btn-primary" onClick={editingEpic ? handleUpdateEpic : handleAddEpic}>
+                                            {editingEpic ? 'Сохранить изменения' : 'Добавить'}
+                                        </button>
+                                    </div>
                                 </div>
                             </div>
-                        </div>
+                        )}
 
                         <div style={{ maxHeight: '300px', overflowY: 'auto' }}>
                             <ul style={{ listStyle: 'none', padding: 0, margin: 0 }}>
@@ -665,8 +833,12 @@ const WBS = () => {
                                             {epic.kaitenId && <small style={{ color: 'var(--text-secondary)' }}>Kaiten: {epic.kaitenId}</small>}
                                         </div>
                                         <div style={{ display: 'flex', gap: '0.5rem' }}>
-                                            <button onClick={() => setEditingEpic(epic)} style={{ color: 'var(--accent-primary)', background: 'none', border: 'none', cursor: 'pointer', padding: '4px' }}><Edit2 size={16} /></button>
-                                            <button onClick={() => handleDeleteEpic(epic.id)} style={{ color: 'var(--accent-danger)', background: 'none', border: 'none', cursor: 'pointer', padding: '4px' }}><Trash2 size={16} /></button>
+                                            {canEditWbs && (
+                                                <>
+                                                    <button onClick={() => setEditingEpic(epic)} title="Редактировать" style={{ color: 'var(--accent-primary)', background: 'none', border: 'none', cursor: 'pointer', padding: '4px' }}><Edit2 size={16} /></button>
+                                                    <button onClick={() => handleDeleteEpic(epic.id)} title="Удалить" style={{ color: 'var(--accent-danger)', background: 'none', border: 'none', cursor: 'pointer', padding: '4px' }}><Trash2 size={16} /></button>
+                                                </>
+                                            )}
                                         </div>
                                     </li>
                                 ))}
@@ -749,7 +921,7 @@ const WBS = () => {
 
             {/* Edit Modal */}
             {isEditing && (
-                <div className="card" style={{ marginBottom: '2rem', position: 'fixed', top: '5%', left: '10%', right: '10%', bottom: '5%', zIndex: 1000, overflowY: 'auto', border: '1px solid var(--accent-primary)', boxShadow: '0 0 50px rgba(0,0,0,0.5)', background: 'var(--bg-primary)' }}>
+                <div className="card" style={{ marginBottom: 0, position: 'fixed', top: '4vh', left: '50%', transform: 'translateX(-50%)', width: 'min(1100px, 92vw)', maxHeight: '90vh', zIndex: 1000, overflowY: 'auto', border: '1px solid var(--accent-primary)', boxShadow: '0 0 50px rgba(0,0,0,0.5)', background: 'var(--bg-primary)' }}>
                     <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '1.5rem' }}>
                         <h2>{currentTask ? 'Редактировать Задачу' : 'Новая Задача'}</h2>
                         <div style={{ display: 'flex', gap: '1rem' }}>
@@ -788,6 +960,40 @@ const WBS = () => {
                         <div>
                             <label style={{ display: 'block', marginBottom: '0.5rem' }}>Ссылка на задачу</label>
                             <input type="url" style={{ width: '100%' }} value={formData.externalLink || ''} onChange={e => setFormData({ ...formData, externalLink: e.target.value })} placeholder="https://..." />
+                        </div>
+                        <div>
+                            <label style={{ display: 'block', marginBottom: '0.5rem' }}>История в Kaiten</label>
+                            <div style={{ display: 'flex', gap: '0.5rem' }}>
+                                <input
+                                    type="text"
+                                    style={{ width: '100%' }}
+                                    value={formData.kaitenCard || ''}
+                                    onChange={e => setFormData({ ...formData, kaitenCard: e.target.value })}
+                                    placeholder="Ссылка на карточку (https://.../card/123) или ID"
+                                />
+                                {typeof formData.kaitenCard === 'string' && formData.kaitenCard.trim() && (
+                                    /^\d+$/.test(formData.kaitenCard.trim()) ? (
+                                        kaitenSettings.baseUrl ? (
+                                            <a
+                                                href={`${kaitenSettings.baseUrl}/cards/${formData.kaitenCard.trim()}`}
+                                                target="_blank" rel="noreferrer"
+                                                title="Открыть в Kaiten"
+                                                style={{ display: 'flex', alignItems: 'center', color: 'var(--accent-primary)', textDecoration: 'none' }}
+                                            ><ExternalLink size={16} /></a>
+                                        ) : null
+                                    ) : /^https?:\/\//i.test(formData.kaitenCard.trim()) ? (
+                                        <a
+                                            href={formData.kaitenCard.trim()}
+                                            target="_blank" rel="noreferrer"
+                                            title="Открыть в Kaiten"
+                                            style={{ display: 'flex', alignItems: 'center', color: 'var(--accent-primary)', textDecoration: 'none' }}
+                                        ><ExternalLink size={16} /></a>
+                                    ) : null
+                                )}
+                            </div>
+                            {kaitenSettings.enabled ? null : (
+                                <small style={{ color: 'var(--accent-warning)', fontSize: '0.75rem' }}>Kaiten не настроен на сервере — фактические часы синхронизироваться не будут</small>
+                            )}
                         </div>
                         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr 1fr', gap: '1rem' }}>
                             <div>
@@ -923,7 +1129,18 @@ const WBS = () => {
                                                     case 'result': return (
                                                         <td key={col.id} style={{ fontWeight: '600', fontSize: '0.9rem' }}>
                                                             <div style={{ display: 'flex', flexDirection: 'column' }}>
-                                                                <span>{task.result}</span>
+                                                                <span style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                                                                    {task.result}
+                                                                    {(task.kaitenUrl || task.kaitenCardId) && (
+                                                                        <a
+                                                                            href={task.kaitenUrl || `${kaitenSettings.baseUrl || ''}/cards/${task.kaitenCardId}`}
+                                                                            target="_blank" rel="noreferrer"
+                                                                            title={`Открыть историю в Kaiten (карточка #${task.kaitenCardId})`}
+                                                                            onClick={e => e.stopPropagation()}
+                                                                            style={{ color: FACT_COLOR, display: 'flex' }}
+                                                                        ><Clock size={13} /></a>
+                                                                    )}
+                                                                </span>
                                                                 {task.workVolume && <small style={{ fontWeight: 'normal', color: 'var(--text-secondary)', marginTop: '0.25rem', fontSize: '0.75rem' }}>{task.workVolume}</small>}
                                                             </div>
                                                         </td>
@@ -959,12 +1176,16 @@ const WBS = () => {
                                             })}
                                             <td>
                                                 <div style={{ display: 'flex', gap: '0.25rem' }}>
-                                                    <button className="btn btn-secondary" style={{ padding: '0.25rem' }} onClick={() => startEdit(task)}>
-                                                        <Edit2 size={14} />
-                                                    </button>
-                                                    <button className="btn btn-secondary" style={{ padding: '0.25rem', color: 'var(--danger)' }} onClick={() => handleDeleteTask(task.id)}>
-                                                        <Trash2 size={14} />
-                                                    </button>
+                                                    {!isViewingOld && canEditWbs && (
+                                                        <>
+                                                            <button className="btn btn-secondary" style={{ padding: '0.25rem' }} onClick={() => startEdit(task)} title="Редактировать">
+                                                                <Edit2 size={14} />
+                                                            </button>
+                                                            <button className="btn btn-secondary" style={{ padding: '0.25rem', color: 'var(--danger)' }} onClick={() => handleDeleteTask(task.id)} title="Удалить">
+                                                                <Trash2 size={14} />
+                                                            </button>
+                                                        </>
+                                                    )}
                                                 </div>
                                             </td>
                                         </tr>
@@ -1006,66 +1227,15 @@ const WBS = () => {
                     </div>
                 </>
             ) : (
-                <div className="card" style={{ padding: '1rem', overflowX: 'auto', background: 'var(--bg-primary)' }}>
-                    <div style={{ marginBottom: '1rem', display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
-                        <div style={{ display: 'flex', background: 'var(--bg-tertiary)', borderRadius: '6px', padding: '2px' }}>
-                            <button
-                                className={`btn-sm ${ganttViewMode === ViewMode.Day ? 'selected' : ''}`}
-                                style={{
-                                    background: ganttViewMode === ViewMode.Day ? 'var(--accent-primary)' : 'transparent',
-                                    color: ganttViewMode === ViewMode.Day ? '#fff' : 'var(--text-secondary)',
-                                    border: 'none', padding: '4px 12px', borderRadius: '4px', cursor: 'pointer', fontSize: '0.8rem'
-                                }}
-                                onClick={() => setGanttViewMode(ViewMode.Day)}
-                            >
-                                День
-                            </button>
-                            <button
-                                className={`btn-sm ${ganttViewMode === ViewMode.Month ? 'selected' : ''}`}
-                                style={{
-                                    background: ganttViewMode === ViewMode.Month ? 'var(--accent-primary)' : 'transparent',
-                                    color: ganttViewMode === ViewMode.Month ? '#fff' : 'var(--text-secondary)',
-                                    border: 'none', padding: '4px 12px', borderRadius: '4px', cursor: 'pointer', fontSize: '0.8rem'
-                                }}
-                                onClick={() => setGanttViewMode(ViewMode.Month)}
-                            >
-                                Месяц
-                            </button>
-                        </div>
-                    </div>
-                    {ganttTasks.length > 0 ? (
-                        <Gantt
-                            tasks={ganttTasks}
-                            viewMode={ganttViewMode}
-                            locale="ru"
-                            listCellWidth=""
-                            columnWidth={ganttViewMode === ViewMode.Month ? 300 : 65}
-                            barFill={60}
-                            barCornerRadius={4}
-                            barProgressColor="var(--accent-primary)"
-                            barProgressSelectedColor="var(--accent-primary)"
-                            barBackgroundColor="var(--bg-tertiary)"
-                            barBackgroundSelectedColor="var(--bg-secondary)"
-                            projectBackgroundColor="var(--bg-tertiary)"
-                            projectBackgroundSelectedColor="var(--bg-secondary)"
-                            milestoneBackgroundColor="var(--accent-warning)"
-                            milestoneBackgroundSelectedColor="var(--accent-warning)"
-                            arrowColor="var(--text-secondary)"
-                            fontFamily="inherit"
-                            fontSize="12px"
-                            rowHeight={50}
-                            headerHeight={50}
-                            onDoubleClick={task => {
-                                const original = tasks.find(t => t.id === task.id);
-                                if (original) startEdit(original);
-                            }}
-                        />
-                    ) : (
-                        <div style={{ padding: '2rem', textAlign: 'center', color: 'var(--text-secondary)' }}>
-                            Нет задач с установленными датами для отображения на диаграмме Ганта
-                        </div>
-                    )}
-                </div>
+                <WBSGantt
+                    tasks={processedTasks}
+                    readOnly={isViewingOld}
+                    onUpdateTask={(updatedTask) => {
+                        if (isViewingOld) return;
+                        updateTask(updatedTask).catch(err => alert('Ошибка обновления: ' + err.message));
+                    }}
+                    onEditTask={isViewingOld ? undefined : startEdit}
+                />
             )}
         </div>
     );

@@ -1,14 +1,17 @@
 import { Router, Response } from 'express';
 import prisma from '../db';
-import { authMiddleware, AuthRequest } from '../middleware/auth';
+import { authMiddleware, AuthRequest, isAdmin, isRIP } from '../middleware/auth';
+import { logAction, AuditActions } from '../services/audit';
 
 const router = Router();
 // Prisma is imported from db.ts
 
 // Helper: Check if user can manage allocations for a department
+// РИП может редактировать загрузку любых сотрудников, админ — тоже всё,
+// иначе нужен departmentAccess с уровнем manage_allocations.
 async function canManageAllocations(user: AuthRequest['user'], departmentId: string): Promise<boolean> {
     if (!user) return false;
-    if (user.isSuperadmin) return true;
+    if (isAdmin(user) || isRIP(user)) return true;
 
     const access = await prisma.departmentAccess.findUnique({
         where: { userId_departmentId: { userId: user.id, departmentId } },
@@ -95,6 +98,15 @@ router.post('/', authMiddleware, async (req: AuthRequest, res: Response) => {
             },
         });
 
+        await logAction(req, AuditActions.ALLOCATION_UPSERT, 'allocation', allocation.id, {
+            employeeId,
+            employeeName: employee.fullName,
+            projectId,
+            year,
+            month,
+            hours,
+        });
+
         res.json(allocation);
     } catch (error) {
         console.error('Allocation error:', error);
@@ -121,6 +133,13 @@ router.delete('/:id', authMiddleware, async (req: AuthRequest, res: Response) =>
         }
 
         await prisma.allocation.delete({ where: { id: req.params.id } });
+        await logAction(req, AuditActions.ALLOCATION_DELETE, 'allocation', req.params.id, {
+            employeeId: allocation.employeeId,
+            projectId: allocation.projectId,
+            year: allocation.year,
+            month: allocation.month,
+            hours: allocation.hours,
+        });
         res.status(204).send();
     } catch (error) {
         res.status(500).json({ error: 'Failed to delete allocation' });

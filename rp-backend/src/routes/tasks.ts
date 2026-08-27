@@ -1,14 +1,22 @@
 import { Router, Response } from 'express';
 import prisma from '../db';
-import { authMiddleware, AuthRequest } from '../middleware/auth';
+import { authMiddleware, AuthRequest, canEditWbsRole } from '../middleware/auth';
+import { logAction, AuditActions } from '../services/audit';
+import { parseKaitenCardInput, isKaitenConfigured, syncTimeLogs } from '../services/kaiten';
 
 const router = Router();
 // Prisma is imported from db.ts
 
+function taskKaitenChanged(oldId: number | null, newId: number | null): boolean {
+    return (oldId ?? null) !== (newId ?? null);
+}
+
 // Helper: Check if user can edit WBS for a project
+// Админ, РИП, ГИП могут редактировать ВБС всех проектов,
+// иначе нужен projectAccess с уровнем write_wbs / write_meta.
 async function canEditWBS(user: AuthRequest['user'], projectId: string): Promise<boolean> {
     if (!user) return false;
-    if (user.isSuperadmin) return true;
+    if (canEditWbsRole(user)) return true;
 
     const access = await prisma.projectAccess.findUnique({
         where: { userId_projectId: { userId: user.id, projectId } },
@@ -46,7 +54,8 @@ router.post('/', authMiddleware, async (req: AuthRequest, res: Response) => {
         const {
             projectId, epicId, stageId, system, result, value, externalLink,
             priority, statusPercent, complexityGlobal, startDate, releaseDate,
-            roleDetails, assignments, workVolume, subProject, plannedAcceptanceDate, sdNumber
+            roleDetails, assignments, workVolume, subProject, plannedAcceptanceDate, sdNumber,
+            kaitenCard
         } = req.body;
 
         if (!projectId) {
@@ -55,6 +64,11 @@ router.post('/', authMiddleware, async (req: AuthRequest, res: Response) => {
 
         if (!await canEditWBS(req.user, projectId)) {
             return res.status(403).json({ error: 'Forbidden: No WBS edit access for this project' });
+        }
+
+        const kaitenParsed = kaitenCard !== undefined ? parseKaitenCardInput(String(kaitenCard)) : null;
+        if (kaitenCard !== undefined && String(kaitenCard).trim() !== '' && !kaitenParsed) {
+            return res.status(400).json({ error: 'Bad Request', message: 'Не удалось распознать ссылку/ID карточки Kaiten' });
         }
 
         const totalHours = roleDetails ? roleDetails.reduce((sum: number, d: any) => sum + (d.hoursEstimate ?? 0), 0) : 0;
@@ -79,6 +93,8 @@ router.post('/', authMiddleware, async (req: AuthRequest, res: Response) => {
                 subProject: subProject || null,
                 plannedAcceptanceDate: plannedAcceptanceDate ? new Date(plannedAcceptanceDate) : null,
                 sdNumber: sdNumber || null,
+                kaitenCardId: kaitenCard !== undefined ? (kaitenParsed?.cardId ?? null) : undefined,
+                kaitenUrl: kaitenCard !== undefined && kaitenParsed ? kaitenParsed.url ?? undefined : undefined,
                 estimatedCost,
                 roleDetails: roleDetails ? {
                     create: roleDetails.map((d: any) => ({
@@ -105,6 +121,19 @@ router.post('/', authMiddleware, async (req: AuthRequest, res: Response) => {
             },
         });
 
+        await logAction(req, AuditActions.TASK_CREATE, 'task', task.id, {
+            projectId,
+            result: task.result,
+            stageId: stageId || null,
+        });
+
+        // Если указана карточка Kaiten — сразу подтягиваем таймлоги
+        if (task.kaitenCardId && isKaitenConfigured()) {
+            syncTimeLogs({ taskId: task.id }).catch(err =>
+                console.error(`Kaiten sync after task create failed for ${task.id}:`, err.message)
+            );
+        }
+
         res.status(201).json(task);
     } catch (error) {
         console.error('Create task error:', error);
@@ -125,10 +154,18 @@ router.put('/:id', authMiddleware, async (req: AuthRequest, res: Response) => {
         const {
             epicId, stageId, system, result, value, externalLink,
             priority, statusPercent, complexityGlobal, startDate, releaseDate,
-            roleDetails, assignments, workVolume, subProject, plannedAcceptanceDate, sdNumber
+            roleDetails, assignments, workVolume, subProject, plannedAcceptanceDate, sdNumber,
+            kaitenCard
         } = req.body;
 
+        const kaitenParsed = kaitenCard !== undefined ? parseKaitenCardInput(String(kaitenCard)) : null;
+        if (kaitenCard !== undefined && String(kaitenCard).trim() !== '' && !kaitenParsed) {
+            return res.status(400).json({ error: 'Bad Request', message: 'Не удалось распознать ссылку/ID карточки Kaiten' });
+        }
+
         console.log(`Task Update ${req.params.id}: Received stageId=${stageId}, epicId=${epicId}`);
+
+        const newKaitenCardId = kaitenCard !== undefined ? (kaitenParsed?.cardId ?? null) : undefined;
 
         // Update task
         const task = await prisma.task.update({
@@ -145,6 +182,12 @@ router.put('/:id', authMiddleware, async (req: AuthRequest, res: Response) => {
                 complexityGlobal,
                 startDate: startDate ? new Date(startDate) : undefined,
                 releaseDate: releaseDate ? new Date(releaseDate) : undefined,
+                // Изменившаяся ссылка сбрасывает время последней синхронизации
+                ...(newKaitenCardId !== undefined && taskKaitenChanged(existingTask.kaitenCardId, newKaitenCardId)
+                    ? { kaitenSyncedAt: null }
+                    : {}),
+                kaitenCardId: newKaitenCardId,
+                kaitenUrl: kaitenCard !== undefined && kaitenParsed ? kaitenParsed.url ?? undefined : undefined,
             },
         });
 
@@ -220,6 +263,18 @@ router.put('/:id', authMiddleware, async (req: AuthRequest, res: Response) => {
             },
         });
 
+        await logAction(req, AuditActions.TASK_UPDATE, 'task', req.params.id, {
+            projectId: existingTask.projectId,
+            result,
+        });
+
+        // Если изменилась карточка Kaiten — сразу подтягиваем таймлоги
+        if (task.kaitenCardId && isKaitenConfigured()) {
+            syncTimeLogs({ taskId: task.id }).catch(err =>
+                console.error(`Kaiten sync after task update failed for ${task.id}:`, err.message)
+            );
+        }
+
         res.json(updatedTask);
     } catch (error) {
         console.error('Update task error:', error);
@@ -238,6 +293,10 @@ router.delete('/:id', authMiddleware, async (req: AuthRequest, res: Response) =>
         }
 
         await prisma.task.delete({ where: { id: req.params.id } });
+        await logAction(req, AuditActions.TASK_DELETE, 'task', req.params.id, {
+            projectId: task.projectId,
+            result: task.result,
+        });
         res.status(204).send();
     } catch (error) {
         res.status(500).json({ error: 'Failed to delete task' });

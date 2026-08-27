@@ -33,6 +33,29 @@ const ProtectedRoute = ({ children }) => {
   return children;
 };
 
+// Admin-only Route Component
+const AdminRoute = ({ children }) => {
+  const { isAuthenticated, isLoading, isAdmin } = useAuth();
+
+  if (isLoading) {
+    return (
+      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', minHeight: '100vh' }}>
+        <div>Загрузка...</div>
+      </div>
+    );
+  }
+
+  if (!isAuthenticated) {
+    return <Navigate to="/login" replace />;
+  }
+
+  if (!isAdmin) {
+    return <Navigate to="/" replace />;
+  }
+
+  return children;
+};
+
 function AppRoutes() {
   return (
     <Routes>
@@ -50,7 +73,7 @@ function AppRoutes() {
         <Route path="employees" element={<Employees />} />
         <Route path="departments" element={<Departments />} />
         <Route path="wbs" element={<WBS />} />
-        <Route path="admin" element={<Admin />} />
+        <Route path="admin" element={<AdminRoute><Admin /></AdminRoute>} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Route>
     </Routes>

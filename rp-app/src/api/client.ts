@@ -250,7 +250,77 @@ export const epicsApi = {
     },
 };
 
+// ========== WBS VERSIONS ==========
+export const wbsVersionsApi = {
+    list: async (projectId: string): Promise<{ versions: any[]; actualVersionId: string | null }> => {
+        const res = await api.get(`/projects/${projectId}/wbs-versions`);
+        return res.data;
+    },
+    getData: async (projectId: string, versionId: string) => {
+        const res = await api.get(`/projects/${projectId}/wbs-versions/${versionId}/data`);
+        return res.data;
+    },
+    create: async (projectId: string, label?: string) => {
+        const res = await api.post(`/projects/${projectId}/wbs-versions`, { label });
+        return res.data;
+    },
+    setActual: async (projectId: string, versionId: string) => {
+        const res = await api.post(`/projects/${projectId}/wbs-versions/${versionId}/set-actual`);
+        return res.data;
+    },
+};
+
+// ========== KAITEN ==========
+export const kaitenApi = {
+    getSettings: async (): Promise<{ enabled: boolean; baseUrl: string | null }> => {
+        const res = await api.get('/kaiten/settings');
+        return res.data;
+    },
+    getUsers: async (): Promise<{ id: number; fullName: string; email: string | null }[]> => {
+        const res = await api.get('/kaiten/users');
+        return res.data;
+    },
+    sync: async (params?: { taskId?: string; projectId?: string }) => {
+        const res = await api.post('/kaiten/sync', params || {});
+        return res.data;
+    },
+    getSpentSummary: async (params: { departmentId?: string; from: string; to: string }) => {
+        const res = await api.get('/kaiten/spent-summary', { params });
+        return res.data;
+    },
+};
+
 // ========== ADMIN ==========
+export type SystemRole = 'ADMIN' | 'MP' | 'RIP' | 'GIP' | 'USER';
+
+export interface AdminUser {
+    id: string;
+    login: string;
+    role: SystemRole;
+    isSuperadmin: boolean;
+    canEditProjectList: boolean;
+    canEditEmployeeList: boolean;
+    createdAt: string;
+}
+
+export interface AuditLogItem {
+    id: string;
+    userId: string | null;
+    userLogin: string | null;
+    action: string;
+    entityType: string | null;
+    entityId: string | null;
+    details: any;
+    ip: string | null;
+    createdAt: string;
+}
+
+export interface AdminUserPayload {
+    login: string;
+    password?: string;
+    role?: SystemRole;
+}
+
 export const adminApi = {
     importStaff: async (file: File) => {
         const formData = new FormData();
@@ -270,6 +340,38 @@ export const adminApi = {
                 'Content-Type': 'multipart/form-data',
             },
         });
+        return res.data;
+    },
+
+    // ===== Управление пользователями (только админ) =====
+    getUsers: async (): Promise<AdminUser[]> => {
+        const res = await api.get('/admin/users');
+        return res.data;
+    },
+    createUser: async (data: AdminUserPayload): Promise<AdminUser> => {
+        const res = await api.post('/admin/users', data);
+        return res.data;
+    },
+    updateUser: async (id: string, data: AdminUserPayload): Promise<AdminUser> => {
+        const res = await api.put(`/admin/users/${id}`, data);
+        return res.data;
+    },
+    deleteUser: async (id: string): Promise<void> => {
+        await api.delete(`/admin/users/${id}`);
+    },
+
+    // ===== Журнал действий (только админ) =====
+    getAuditLogs: async (params?: {
+        page?: number;
+        limit?: number;
+        userId?: string;
+        action?: string;
+        entityType?: string;
+        entityId?: string;
+        dateFrom?: string;
+        dateTo?: string;
+    }): Promise<{ total: number; page: number; limit: number; items: AuditLogItem[] }> => {
+        const res = await api.get('/admin/audit-logs', { params });
         return res.data;
     },
 };

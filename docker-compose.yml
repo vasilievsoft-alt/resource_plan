@@ -29,10 +29,13 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      DATABASE_URL: postgresql://rp_user:rp_password@postgres:5432/rp_db?schema=public
+      DATABASE_URL: postgresql://rp_user:rp_password@host.docker.internal:5432/rp_db?schema=public
       JWT_SECRET: production-secret-change-me-in-real-deployment
       PORT: 3001
       MOCK_DB: "false"
+      # Kaiten integration (заполните при деплое)
+      KAITEN_URL: ${KAITEN_URL:-}
+      KAITEN_API_TOKEN: ${KAITEN_API_TOKEN:-}
     ports:
       - "3001:3001"
 

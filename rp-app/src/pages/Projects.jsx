@@ -5,6 +5,59 @@ import { Plus, Edit2, Trash2, ChevronDown, ChevronUp, Upload, FileDown, CheckCir
 import { adminApi, projectsApi, wbsVersionsApi } from '../api/client';
 import { exportProjectToXlsx } from '../utils/exportUtils';
 
+// Результат импорта WBS (используется в модалке и в строке проекта)
+const WbsImportResult = ({ result, error }) => {
+    if (error) {
+        return (
+            <div style={{
+                marginTop: '1rem',
+                padding: '0.75rem',
+                backgroundColor: 'rgba(239, 68, 68, 0.1)',
+                borderRadius: '8px',
+                color: '#ef4444',
+                display: 'flex',
+                alignItems: 'center',
+                gap: '0.5rem',
+                fontSize: '0.875rem'
+            }}>
+                <AlertCircle size={16} />
+                <span>{error}</span>
+            </div>
+        );
+    }
+    if (!result) return null;
+    return (
+        <div style={{
+            marginTop: '1rem',
+            padding: '1rem',
+            backgroundColor: 'rgba(34, 197, 94, 0.05)',
+            border: '1px solid rgba(34, 197, 94, 0.1)',
+            borderRadius: '8px',
+            fontSize: '0.875rem'
+        }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: '#22c55e', marginBottom: '0.5rem' }}>
+                <CheckCircle size={16} />
+                <span style={{ fontWeight: '600' }}>WBS успешно импортирована</span>
+            </div>
+            <div style={{ display: 'flex', gap: '1.5rem', color: 'var(--text-secondary)', flexWrap: 'wrap' }}>
+                {result.rowsProcessed > 0 && <span>Строк обработано: <strong>{result.rowsProcessed}</strong></span>}
+                <span>Этапов: <strong>{result.stages}</strong>{result.stagesReused > 0 && ` (+${result.stagesReused} существ.)`}</span>
+                <span>Эпиков: <strong>{result.epics}</strong>{result.epicsReused > 0 && ` (+${result.epicsReused} существ.)`}</span>
+                <span>Задач: <strong>{result.tasks}</strong></span>
+                {!!result.tasksUpdated && <span>Обновлено задач: <strong>{result.tasksUpdated}</strong></span>}
+                {result.versionCreated != null && <span style={{ color: '#22c55e' }}>Создана версия <strong>v{result.versionCreated}</strong> (актуальная)</span>}
+                {result.rolesAssigned > 0 && <span>Оценок ролей: <strong>{result.rolesAssigned}</strong></span>}
+                {result.projectRolesCreated > 0 && <span>Ролей проекта: <strong>{result.projectRolesCreated}</strong></span>}
+            </div>
+            {result.missingRoles && result.missingRoles.length > 0 && (
+                <div style={{ marginTop: '0.75rem', padding: '0.5rem', backgroundColor: 'rgba(245, 158, 11, 0.1)', borderRadius: '4px', color: '#f59e0b' }}>
+                    <span style={{ fontWeight: '500' }}>⚠️ Не найдены роли:</span> {result.missingRoles.join(', ')}
+                </div>
+            )}
+        </div>
+    );
+};
+
 const Projects = () => {
     const { projects, addProject, updateProject, deleteProject, roles, erpRoles, employees, reloadProject, useApi } = useData();
     // Ролевая модель: создание/удаление проектов — админ, редактирование данных — МП (и админ)
@@ -16,6 +69,34 @@ const Projects = () => {
     const [isExporting, setIsExporting] = useState(null); // stores projectId being exported
     const [importResult, setImportResult] = useState(null);
     const [importError, setImportError] = useState(null);
+    const rowImportInputRef = useRef(null);
+    const [lastImportProjectId, setLastImportProjectId] = useState(null);
+
+    // Общий запуск импорта WBS (из строки проекта и из модалки редактирования)
+    const runWbsImport = async (projectId, file, inputEl) => {
+        setIsImporting(true);
+        setImportError(null);
+        setImportResult(null);
+        setLastImportProjectId(projectId);
+        try {
+            const res = await adminApi.importWBS(projectId, file);
+            setImportResult(res.results);
+            setExpandedProject(projectId); // показать результат в строке проекта
+            await reloadProject(projectId);
+            loadProjectVersions(projectId);
+        } catch (err) {
+            setImportError(err.response?.data?.error || 'Ошибка при импорте WBS');
+        } finally {
+            setIsImporting(false);
+            if (inputEl) inputEl.value = '';
+        }
+    };
+
+    const handleRowImportClick = (project) => {
+        setLastImportProjectId(project.id);
+        setExpandedProject(project.id);
+        rowImportInputRef.current?.click();
+    };
 
     // WBS versions per project: { [projectId]: { versions, actualVersionId, isLoading } }
     const [projectVersions, setProjectVersions] = useState({});
@@ -308,40 +389,25 @@ const Projects = () => {
                                         id="wbs-import-input"
                                         accept=".xlsx"
                                         style={{ display: 'none' }}
-                                        onChange={async (e) => {
+                                        onChange={(e) => {
                                             const file = e.target.files[0];
                                             if (!file) return;
-
-                                            setIsImporting(true);
-                                            setImportError(null);
-                                            setImportResult(null);
-
-                                            try {
-                                                const res = await adminApi.importWBS(currentProject.id, file);
-                                                setImportResult(res.results);
-                                                // Refresh project data to show new stages/tasks
-                                                const updatedProject = await reloadProject(currentProject.id);
-                                                if (updatedProject) {
-                                                    setCurrentProject(updatedProject);
-                                                    // Also update formData to reflect new stages and roles
+                                            runWbsImport(currentProject.id, file, e.target).then(updated => {
+                                                if (updated) {
+                                                    setCurrentProject(updated);
                                                     setFormData(prev => ({
                                                         ...prev,
-                                                        stages: updatedProject.stages?.length > 0 ? updatedProject.stages.map(s => ({
+                                                        stages: updated.stages?.length > 0 ? updated.stages.map(s => ({
                                                             id: s.id,
                                                             name: s.name,
                                                             erpName: s.erpName || '',
                                                             startDate: s.startDate ? s.startDate.split('T')[0] : '',
                                                             endDate: s.endDate ? s.endDate.split('T')[0] : ''
                                                         })) : [{ name: '', erpName: '', startDate: '', endDate: '' }],
-                                                        roleIds: updatedProject.projectRoles?.map(pr => pr.roleId) || []
+                                                        roleIds: updated.projectRoles?.map(pr => pr.roleId) || []
                                                     }));
                                                 }
-                                            } catch (err) {
-                                                setImportError(err.response?.data?.error || 'Ошибка при импорте WBS');
-                                            } finally {
-                                                setIsImporting(false);
-                                                e.target.value = '';
-                                            }
+                                            });
                                         }}
                                     />
                                     <label
@@ -354,59 +420,26 @@ const Projects = () => {
                                     </label>
                                 </div>
 
-                                {importError && (
-                                    <div style={{
-                                        marginTop: '1rem',
-                                        padding: '0.75rem',
-                                        backgroundColor: 'rgba(239, 68, 68, 0.1)',
-                                        borderRadius: '8px',
-                                        color: '#ef4444',
-                                        display: 'flex',
-                                        alignItems: 'center',
-                                        gap: '0.5rem',
-                                        fontSize: '0.875rem'
-                                    }}>
-                                        <AlertCircle size={16} />
-                                        <span>{importError}</span>
-                                    </div>
-                                )}
-
-                                {importResult && (
-                                    <div style={{
-                                        marginTop: '1rem',
-                                        padding: '1rem',
-                                        backgroundColor: 'rgba(34, 197, 94, 0.05)',
-                                        border: '1px solid rgba(34, 197, 94, 0.1)',
-                                        borderRadius: '8px',
-                                        fontSize: '0.875rem'
-                                    }}>
-                                        <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: '#22c55e', marginBottom: '0.5rem' }}>
-                                            <CheckCircle size={16} />
-                                            <span style={{ fontWeight: '600' }}>WBS успешно импортирована</span>
-                                        </div>
-                                        <div style={{ display: 'flex', gap: '1.5rem', color: 'var(--text-secondary)', flexWrap: 'wrap' }}>
-                                            {importResult.rowsProcessed > 0 && <span>Строк обработано: <strong>{importResult.rowsProcessed}</strong></span>}
-                                            <span>Этапов: <strong>{importResult.stages}</strong>{importResult.stagesReused > 0 && ` (+${importResult.stagesReused} существ.)`}</span>
-                                            <span>Эпиков: <strong>{importResult.epics}</strong>{importResult.epicsReused > 0 && ` (+${importResult.epicsReused} существ.)`}</span>
-                                            <span>Задач: <strong>{importResult.tasks}</strong></span>
-                                            {!!importResult.tasksUpdated && <span>Обновлено задач: <strong>{importResult.tasksUpdated}</strong></span>}
-                                            {importResult.versionCreated != null && <span style={{ color: '#22c55e' }}>Создана версия <strong>v{importResult.versionCreated}</strong> (актуальная)</span>}
-                                            {importResult.rolesAssigned > 0 && <span>Оценок ролей: <strong>{importResult.rolesAssigned}</strong></span>}
-                                            {importResult.projectRolesCreated > 0 && <span>Ролей проекта: <strong>{importResult.projectRolesCreated}</strong></span>}
-                                        </div>
-                                        {importResult.missingRoles && importResult.missingRoles.length > 0 && (
-                                            <div style={{ marginTop: '0.75rem', padding: '0.5rem', backgroundColor: 'rgba(245, 158, 11, 0.1)', borderRadius: '4px', color: '#f59e0b' }}>
-                                                <span style={{ fontWeight: '500' }}>⚠️ Не найдены роли:</span> {importResult.missingRoles.join(', ')}
-                                            </div>
-                                        )}
-                                    </div>
-                                )}
+                                <WbsImportResult result={importResult} error={importError} />
                             </div>
                         )}
-                        </form>
+                    </form>
                     </div>
                 </div>
             )}
+
+            {/* Hidden input for row-level WBS import */}
+            <input
+                ref={rowImportInputRef}
+                type="file"
+                accept=".xlsx"
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                    const file = e.target.files[0];
+                    if (!file || !lastImportProjectId) return;
+                    runWbsImport(lastImportProjectId, file, e.target);
+                }}
+            />
 
             <div className="table-container">
                 <table>
@@ -460,6 +493,17 @@ const Projects = () => {
                                                     <Edit2 size={16} />
                                                 </button>
                                             )}
+                                            {canEditWbs && (
+                                                <button
+                                                    className="btn btn-secondary"
+                                                    style={{ padding: '0.25rem' }}
+                                                    onClick={() => handleRowImportClick(project)}
+                                                    disabled={isImporting}
+                                                    title="Импорт WBS из Excel (.xlsx, лист «Оценка ТРЗ»)"
+                                                >
+                                                    {isImporting && lastImportProjectId === project.id ? <Loader2 size={16} className="animate-spin" /> : <Upload size={16} />}
+                                                </button>
+                                            )}
                                             <button
                                                 className="btn btn-secondary"
                                                 style={{ padding: '0.25rem' }}
@@ -481,6 +525,14 @@ const Projects = () => {
                                     <tr>
                                         <td colSpan="6" style={{ background: 'var(--surface)' }}>
                                             <div style={{ padding: '1rem' }}>
+                                                {lastImportProjectId === project.id && isImporting && (
+                                                    <div style={{ marginBottom: '1rem', color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                                                        <Loader2 size={16} className="animate-spin" /> Импорт WBS выполняется...
+                                                    </div>
+                                                )}
+                                                {lastImportProjectId === project.id && !isImporting && (
+                                                    <WbsImportResult result={importResult} error={importError} />
+                                                )}
                                                 <h4 style={{ marginBottom: '0.5rem' }}>Этапы:</h4>
                                                 {(project.stages || []).length > 0 ? (
                                                     <table style={{ width: '100%', marginBottom: '1rem' }}>
